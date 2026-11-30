@@ -179,7 +179,8 @@ permissions:
 ```
 
 Without permissions for issue closure, the release is still created; the action logs which issues were left
-open and why. Set `close-resolved-issues: false` to turn the behavior off.
+open and why. Without `pull-requests: read`, the action cannot verify the description in a private repository,
+so issues named by pull requests are left open. Set `close-resolved-issues: false` to turn the behavior off.
 
 ## Closing the issues a release resolves
 
@@ -212,7 +213,7 @@ inside a comment closes nothing. For notes sourced from pull requests, the actio
 was named in a description at merge time. It checks each pull request separately in a batched release.
 If the description was edited at or after the merge, or GitHub cannot verify it, the action skips closures
 from that pull request and logs why. The release notes are still published as before. Notes supplied manually
-with an explicit version do not need this check.
+with an explicit version do not need this check: they are used as given, so pass only text you have reviewed.
 
 An issue that is already closed is left exactly as it was, and a number that turns out to be a pull request is
 skipped - a release does not close a pull request.
