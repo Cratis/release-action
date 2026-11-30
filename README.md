@@ -168,17 +168,18 @@ it explicitly rather than relying on the default. The action reads everything el
 releases, tags) through this same token. Reading is done entirely through the GitHub API, so no `fetch-depth`
 or tag checkout is needed.
 
-Closing resolved issues additionally needs `issues: write`:
+Closing resolved issues needs `issues: write`. For releases based on pull requests, grant `pull-requests: read`
+so the action can verify the description against the merge time:
 
 ```yaml
 permissions:
   contents: write
   issues: write
+  pull-requests: read
 ```
 
-Without it the release is still created; the action logs a warning per issue it could not close and carries on,
-because a release that succeeded must never be reported as a failed run. Set `close-resolved-issues: false` to
-turn the behavior off instead of granting the scope.
+Without permissions for issue closure, the release is still created; the action logs which issues were left
+open and why. Set `close-resolved-issues: false` to turn the behavior off.
 
 ## Closing the issues a release resolves
 
@@ -207,7 +208,11 @@ than made, and is not read. These very notes are the reason: they document the f
 number in that example belongs to an unrelated issue.
 
 The issues are read from the notes as published, after HTML comments are removed, so a reference written only
-inside a comment closes nothing.
+inside a comment closes nothing. For notes sourced from pull requests, the action also checks that each issue
+was named in a description at merge time. It checks each pull request separately in a batched release.
+If the description was edited at or after the merge, or GitHub cannot verify it, the action skips closures
+from that pull request and logs why. The release notes are still published as before. Notes supplied manually
+with an explicit version do not need this check.
 
 An issue that is already closed is left exactly as it was, and a number that turns out to be a pull request is
 skipped - a release does not close a pull request.
@@ -289,7 +294,7 @@ so the notes, and the issues they close, come only from that input.
 | minor-labels | Comma-separated label names that mean a minor version bump. | `minor` | - |
 | patch-labels | Comma-separated label names that mean a patch version bump. | `patch` | - |
 | no-release-labels | Comma-separated label names that mean a merged pull request deliberately publishes nothing. | `no-release` | - |
-| close-resolved-issues | Whether to close the issues the release notes name as resolved. Needs `issues: write`. | `true` | - |
+| close-resolved-issues | Whether to close the verified issues the release notes name as resolved. Needs `issues: write` and, for pull request notes, `pull-requests: read`. | `true` | - |
 
 ## Outputs
 

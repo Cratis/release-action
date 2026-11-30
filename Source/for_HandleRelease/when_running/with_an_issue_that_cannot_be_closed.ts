@@ -25,7 +25,7 @@ describe('when running the post step with an issue that cannot be closed', () =>
 
         await new HandleRelease(
             releases,
-            aRecordedDecision(aDecisionToRelease({ releaseNotes: '- One (#123)\n- Two (#456)' })),
+            aRecordedDecision(aDecisionToRelease({ releaseNotes: '- One (#123)\n- Two (#456)', allowedIssueClosures: [123, 456] })),
             issues,
             anActionContext(),
             new RecordingLogger()).run();

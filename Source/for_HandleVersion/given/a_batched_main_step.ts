@@ -20,9 +20,11 @@ export class a_batched_main_step {
     readonly logger = new RecordingLogger();
     readonly releases = someReleases();
     readonly pending = { get: sinon.stub().resolves({ pullRequests: [], fallback: false }) };
+    readonly descriptions = new Map<number, string>();
     readonly pullRequests: IPullRequests = {
         getMergedPullRequest: sinon.stub().resolves(undefined),
-        getCurrentPullRequest: sinon.stub().resolves(undefined)
+        getCurrentPullRequest: sinon.stub().resolves(undefined),
+        getDescriptionAtMerge: async number => ({ body: this.descriptions.get(number) ?? '' })
     };
     readonly record = sinon.stub();
     readonly decisions = { record: this.record, read: () => undefined };
@@ -37,6 +39,8 @@ export class a_batched_main_step {
     }
 
     async run(pullRequests: PullRequest[] = []): Promise<void> {
+        this.descriptions.clear();
+        for (const pullRequest of pullRequests) this.descriptions.set(pullRequest.number, pullRequest.body ?? '');
         this.pending.get.resolves({ pullRequests, fallback: false });
         this.result = await this.handler().run();
     }

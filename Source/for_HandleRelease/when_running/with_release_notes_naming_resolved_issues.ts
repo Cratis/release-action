@@ -15,7 +15,10 @@ describe('when running the post step with release notes naming resolved issues',
 
         await new HandleRelease(
             someReleases(),
-            aRecordedDecision(aDecisionToRelease({ releaseNotes: '- Fixed the thing (#123)\n- And another (#456)\n- Mentions #789 in passing' })),
+            aRecordedDecision(aDecisionToRelease({
+                releaseNotes: '- Fixed the thing (#123)\n- And another (#456)\n- Mentions #789 in passing',
+                allowedIssueClosures: [123, 456, 789]
+            })),
             issues,
             anActionContext(),
             new RecordingLogger()).run();

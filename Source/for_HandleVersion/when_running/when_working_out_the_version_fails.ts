@@ -17,7 +17,11 @@ describe('when working out the version fails', () => {
 
     beforeEach(async () => {
         const pullRequest = aPullRequest({ state: 'closed', merged: true, merged_at: '2026-07-23T10:00:00Z', labels: [{ name: 'patch' }] });
-        const pullRequests = { getMergedPullRequest: async () => pullRequest, getCurrentPullRequest: async () => undefined };
+        const pullRequests = {
+            getMergedPullRequest: async () => pullRequest,
+            getCurrentPullRequest: async () => undefined,
+            getDescriptionAtMerge: async () => ({ unavailableReason: 'no merge-time description configured' })
+        };
         const versions: IVersions = { getNextVersionFor: async () => { throw new Error('boom'); } };
         const decisions: IReleaseDecisions = { record: decision => { recorded = decision; }, read: () => recorded };
 
