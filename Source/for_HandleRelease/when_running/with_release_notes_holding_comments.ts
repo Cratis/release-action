@@ -21,7 +21,8 @@ describe('when running the post step with release notes holding comments', () =>
         await new HandleRelease(
             releases,
             aRecordedDecision(aDecisionToRelease({
-                releaseNotes: '<!--\nEnd each bullet with the issue it delivers, like (#7).\n-->\n## Fixed\n\n- Fixed the thing (#123)\n'
+                releaseNotes: '<!--\nEnd each bullet with the issue it delivers, like (#7).\n-->\n## Fixed\n\n- Fixed the thing (#123)\n',
+                allowedIssueClosures: [7, 123]
             })),
             issues,
             anActionContext(),

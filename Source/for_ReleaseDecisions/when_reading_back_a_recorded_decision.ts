@@ -32,6 +32,7 @@ describe('when reading back a recorded decision', () => {
             isPrerelease: false,
             isIsolatedForPullRequest: false,
             releaseNotes: 'Notes with "quotes" and\nnewlines',
+            allowedIssueClosures: [123, 456],
             previousVersion: '1.2.3',
             targetCommitish: 'abcabcabcabcabcabcabcabcabcabcabcabcabca',
             reason: 'release'

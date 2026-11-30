@@ -2,10 +2,36 @@ import { Octokit } from '@octokit/rest';
 
 import { IActionContext } from './IActionContext';
 import { ILogger } from './ILogger';
-import { IPullRequests } from './IPullRequests';
+import { IPullRequests, MergeTimeDescription } from './IPullRequests';
 import { PullRequest, isMerged } from './PullRequest';
 
 const mergeCommitMessageExpression = /Merge pull request #(\d+) from/;
+
+// The body and its edit timestamp must come from the same read. REST notes and GraphQL metadata may
+// describe different revisions if a description is edited while the action is running.
+const descriptionQuery = `query($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+        pullRequest(number: $number) { body mergedAt lastEditedAt }
+    }
+}`;
+
+type DescriptionRevision = { body: string; mergedAt: string | null; lastEditedAt: string | null };
+type DescriptionLookup = { repository: { pullRequest: DescriptionRevision | null } | null };
+
+const verifyDescriptionAtMerge = (revision?: DescriptionRevision | null): MergeTimeDescription => {
+    if (typeof revision?.body !== 'string') return { unavailableReason: 'GitHub did not return a pull request description' };
+    const mergedAt = Date.parse(revision.mergedAt ?? '');
+    if (!Number.isFinite(mergedAt)) return { unavailableReason: 'GitHub did not return a valid merge timestamp' };
+    if (revision.lastEditedAt === null) return { body: revision.body };
+
+    const editedAt = Date.parse(revision.lastEditedAt);
+    if (!Number.isFinite(editedAt)) return { unavailableReason: 'GitHub did not return a valid edit timestamp' };
+    if (editedAt < mergedAt) return { body: revision.body };
+
+    // Equal timestamps do not establish the order. GitHub documents edit diffs as summaries,
+    // not full revisions, so neither case lets us recover the merge-time description.
+    return { unavailableReason: 'the last edit was at or after the merge and the earlier description cannot be verified' };
+};
 
 export class PullRequests implements IPullRequests {
     constructor(readonly _octokit: Octokit, readonly _context: IActionContext, readonly _logger: ILogger) {
@@ -35,6 +61,16 @@ export class PullRequests implements IPullRequests {
         }
 
         return pullRequestFromEvent;
+    }
+
+    async getDescriptionAtMerge(number: number): Promise<MergeTimeDescription> {
+        try {
+            const { owner, repo } = this._context.repo;
+            const { repository } = await this._octokit.graphql<DescriptionLookup>(descriptionQuery, { owner, repo, number });
+            return verifyDescriptionAtMerge(repository?.pullRequest);
+        } catch {
+            return { unavailableReason: 'the GitHub description edit lookup failed' };
+        }
     }
 
     async getCommitMessage(sha: string): Promise<string | undefined> {

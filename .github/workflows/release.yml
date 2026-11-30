@@ -16,8 +16,9 @@ on:
 
 permissions:
   contents: write
-  # Lets the action close the issues the release notes say the release resolves.
+  # Lets the action verify merge-time descriptions and close the issues they resolve.
   issues: write
+  pull-requests: read
 
 # Keep every pending release in order: release-action releases one merged pull request per run, and the
 # default concurrency keeps only one pending run and cancels the others (Cratis/Workflows#162).

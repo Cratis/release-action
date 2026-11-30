@@ -16,7 +16,11 @@ describe('when running the main step for a commit without a pull request', () =>
     let result: ReleaseDecision;
 
     beforeEach(async () => {
-        const pullRequests = { getMergedPullRequest: async () => undefined, getCurrentPullRequest: async () => undefined };
+        const pullRequests = {
+            getMergedPullRequest: async () => undefined,
+            getCurrentPullRequest: async () => undefined,
+            getDescriptionAtMerge: async () => ({ unavailableReason: 'no pull request' })
+        };
         const versions: IVersions = { getNextVersionFor: async () => { throw new Error('should never be asked'); } };
         const decisions: IReleaseDecisions = { record: decision => { recorded = decision; }, read: () => recorded };
 

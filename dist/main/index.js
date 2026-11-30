@@ -40149,9 +40149,60 @@ const nothingToRelease = (reason) => ({
     reason
 });
 
+;// CONCATENATED MODULE: ./Source/ResolvedIssues.ts
+/**
+ * The issue numbers a set of release notes says the release resolves.
+ *
+ * Only the trailing parenthesized form the pull request template mandates is read - a bullet ends with the issue
+ * it delivers, as in `- Fixed the thing (#123)`. Prose refers to issues without parentheses ("see #123", "related
+ * to #123", "blocked on #123"), and reading those would close issues a release merely mentions. The parentheses
+ * are what distinguishes "this bullet delivers that issue" from "this bullet talks about it", so they are the
+ * whole of the contract and nothing looser is accepted.
+ *
+ * Cross-repository references (`Cratis/Screenplay#32`) are deliberately not read. They are common in these notes
+ * and they name an issue in another repository, which this action has neither the token scope nor the business to
+ * close.
+ */
+class ResolvedIssues {
+    // A '#' preceded by anything other than '(' is prose, and an owner/repo prefix makes it another repository's
+    // issue. Both are excluded by requiring the '(' to sit immediately before the '#'.
+    static reference = /(?<![\w/-])\(#(\d+)\)/g;
+    // Release notes carry code - a fenced example of a workflow, an inline mention of the very syntax this class
+    // reads. A reference written inside either is being shown, not made, and closing on it would close whatever
+    // issue the example's number happens to name. The notes of this feature's own release are the proof: they
+    // document the form by writing `(#123)`, and #123 in this repository is an unrelated dependency bump.
+    static fencedCode = /^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$/gm;
+    static inlineCode = /(`+)[^\n]*?\1/g;
+    /**
+     * Gets the issue numbers the notes say the release resolves, in ascending order and without duplicates.
+     * @param notes The release notes to read.
+     * @returns The issue numbers.
+     */
+    static in(notes) {
+        if (!notes) {
+            return [];
+        }
+        const prose = notes
+            .replace(ResolvedIssues.fencedCode, '')
+            .replace(ResolvedIssues.inlineCode, '');
+        const found = new Set();
+        for (const match of prose.matchAll(ResolvedIssues.reference)) {
+            const number = Number(match[1]);
+            // '(#0)' is not an issue, and a number this large is a typo rather than a reference - closing on
+            // either would act on something the author did not name.
+            if (Number.isSafeInteger(number) && number > 0) {
+                found.add(number);
+            }
+        }
+        return [...found].sort((left, right) => left - right);
+    }
+}
+
 ;// CONCATENATED MODULE: ./Source/HandleVersion.ts
 // Copyright (c) Cratis. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+
 
 
 
@@ -40260,6 +40311,7 @@ class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return this.skipPending(included, reason, explanation);
         }
+        const releaseNotes = AggregatedReleaseNotes.merge(included, this._logger);
         return {
             shouldPublish: true,
             shouldCreateRelease: true,
@@ -40267,7 +40319,8 @@ class HandleVersion {
             tag: this.tagFor(versionInfo.version.version),
             isPrerelease: false,
             isIsolatedForPullRequest: false,
-            releaseNotes: AggregatedReleaseNotes.merge(included, this._logger),
+            releaseNotes,
+            allowedIssueClosures: await this.issueClosuresFrom(included),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: upper,
             reason: 'release',
@@ -40333,6 +40386,7 @@ class HandleVersion {
             isPrerelease: semanticVersion.prerelease.length > 0,
             isIsolatedForPullRequest: false,
             releaseNotes,
+            allowedIssueClosures: this._inputs.closeResolvedIssues ? ResolvedIssues.in(ReleaseNotes.withoutComments(releaseNotes)) : [],
             previousVersion: '',
             targetCommitish: this._context.sha,
             reason: semanticVersion.prerelease.length > 0 ? 'prerelease' : 'release'
@@ -40361,10 +40415,34 @@ class HandleVersion {
             isPrerelease: versionInfo.isPrerelease,
             isIsolatedForPullRequest: versionInfo.isIsolatedForPullRequest,
             releaseNotes: pullRequest.body ?? '',
+            allowedIssueClosures: versionInfo.isPrerelease ? [] : await this.issueClosuresFrom([pullRequest]),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: pullRequest.merge_commit_sha ?? this._context.sha,
             reason: versionInfo.isPrerelease ? 'prerelease' : 'release'
         };
+    }
+    async issueClosuresFrom(pullRequests) {
+        if (!this._inputs.closeResolvedIssues)
+            return [];
+        const allowed = new Set();
+        for (const pullRequest of pullRequests) {
+            for (const issue of await this.issueClosuresFor(pullRequest))
+                allowed.add(issue);
+        }
+        return [...allowed];
+    }
+    async issueClosuresFor(pullRequest) {
+        const candidates = ResolvedIssues.in(ReleaseNotes.withoutComments(pullRequest.body ?? ''));
+        if (!candidates.length)
+            return [];
+        const description = await this._pullRequests.getDescriptionAtMerge(pullRequest.number);
+        if ('unavailableReason' in description) {
+            const issues = candidates.map(issue => `#${issue}`).join(', ');
+            this._logger.warn(`PR #${pullRequest.number}: cannot authorize closing ${issues} because ${description.unavailableReason}.`);
+            return [];
+        }
+        const atMerge = new Set(ResolvedIssues.in(ReleaseNotes.withoutComments(description.body)));
+        return candidates.filter(issue => atMerge.has(issue));
     }
     tagFor(version) {
         return `${this._inputs.tagPrefix}${version}`;
@@ -40466,6 +40544,30 @@ class PendingPullRequests {
 ;// CONCATENATED MODULE: ./Source/PullRequests.ts
 
 const mergeCommitMessageExpression = /Merge pull request #(\d+) from/;
+// The body and its edit timestamp must come from the same read. REST notes and GraphQL metadata may
+// describe different revisions if a description is edited while the action is running.
+const descriptionQuery = `query($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+        pullRequest(number: $number) { body mergedAt lastEditedAt }
+    }
+}`;
+const verifyDescriptionAtMerge = (revision) => {
+    if (typeof revision?.body !== 'string')
+        return { unavailableReason: 'GitHub did not return a pull request description' };
+    const mergedAt = Date.parse(revision.mergedAt ?? '');
+    if (!Number.isFinite(mergedAt))
+        return { unavailableReason: 'GitHub did not return a valid merge timestamp' };
+    if (revision.lastEditedAt === null)
+        return { body: revision.body };
+    const editedAt = Date.parse(revision.lastEditedAt);
+    if (!Number.isFinite(editedAt))
+        return { unavailableReason: 'GitHub did not return a valid edit timestamp' };
+    if (editedAt < mergedAt)
+        return { body: revision.body };
+    // Equal timestamps do not establish the order. GitHub documents edit diffs as summaries,
+    // not full revisions, so neither case lets us recover the merge-time description.
+    return { unavailableReason: 'the last edit was at or after the merge and the earlier description cannot be verified' };
+};
 class PullRequests {
     _octokit;
     _context;
@@ -40494,6 +40596,16 @@ class PullRequests {
             return undefined;
         }
         return pullRequestFromEvent;
+    }
+    async getDescriptionAtMerge(number) {
+        try {
+            const { owner, repo } = this._context.repo;
+            const { repository } = await this._octokit.graphql(descriptionQuery, { owner, repo, number });
+            return verifyDescriptionAtMerge(repository?.pullRequest);
+        }
+        catch {
+            return { unavailableReason: 'the GitHub description edit lookup failed' };
+        }
     }
     async getCommitMessage(sha) {
         const { owner, repo } = this._context.repo;

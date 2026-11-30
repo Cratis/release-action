@@ -40,6 +40,9 @@ export type ReleaseDecision = {
     isIsolatedForPullRequest: boolean;
     releaseNotes: string;
 
+    /** Issues authorized by a verified merge-time description or explicit release notes. Missing authorizes none. */
+    allowedIssueClosures?: number[];
+
     /**
      * The version this one was bumped from, or empty when there is no meaningful predecessor. Surfaced as the
      * `previous-version` output.

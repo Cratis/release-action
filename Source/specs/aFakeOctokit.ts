@@ -3,6 +3,7 @@ import sinon, { SinonStub } from 'sinon';
 
 export type FakeOctokit = {
     octokit: Octokit;
+    graphql: SinonStub;
     paginate: SinonStub;
     getCommit: SinonStub;
     getReleaseByTag: SinonStub;
@@ -45,7 +46,9 @@ export const aFakeOctokit = (): FakeOctokit => {
     const getRepository = sinon.stub().resolves({ data: { default_branch: 'main' } });
     const getContent = sinon.stub();
 
+    const graphql = sinon.stub();
     const octokit = {
+        graphql,
         paginate,
         repos: { get: getRepository, getContent, getCommit, getReleaseByTag, createRelease, listReleases, listTags, listPullRequestsAssociatedWithCommit },
         pulls: { get: pullsGet },
@@ -54,6 +57,7 @@ export const aFakeOctokit = (): FakeOctokit => {
 
     return {
         octokit,
+        graphql,
         paginate,
         getCommit,
         getReleaseByTag,

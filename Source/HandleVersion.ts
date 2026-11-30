@@ -12,6 +12,8 @@ import { IPullRequests } from './IPullRequests';
 import { IReleaseDecisions } from './IReleaseDecisions';
 import { IVersions } from './IVersions';
 import { ReleaseDecision, nothingToRelease } from './ReleaseDecision';
+import { ReleaseNotes } from './ReleaseNotes';
+import { ResolvedIssues } from './ResolvedIssues';
 import { PullRequest, isFromDependabot, isMerged } from './PullRequest';
 
 /**
@@ -112,6 +114,7 @@ export class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return this.skipPending(included, reason, explanation);
         }
+        const releaseNotes = AggregatedReleaseNotes.merge(included, this._logger);
         return {
             shouldPublish: true,
             shouldCreateRelease: true,
@@ -119,7 +122,8 @@ export class HandleVersion {
             tag: this.tagFor(versionInfo.version.version),
             isPrerelease: false,
             isIsolatedForPullRequest: false,
-            releaseNotes: AggregatedReleaseNotes.merge(included, this._logger),
+            releaseNotes,
+            allowedIssueClosures: await this.issueClosuresFrom(included),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: upper,
             reason: 'release',
@@ -196,6 +200,7 @@ export class HandleVersion {
             isPrerelease: semanticVersion.prerelease.length > 0,
             isIsolatedForPullRequest: false,
             releaseNotes,
+            allowedIssueClosures: this._inputs.closeResolvedIssues ? ResolvedIssues.in(ReleaseNotes.withoutComments(releaseNotes)) : [],
             previousVersion: '',
             targetCommitish: this._context.sha,
             reason: semanticVersion.prerelease.length > 0 ? 'prerelease' : 'release'
@@ -229,10 +234,36 @@ export class HandleVersion {
             isPrerelease: versionInfo.isPrerelease,
             isIsolatedForPullRequest: versionInfo.isIsolatedForPullRequest,
             releaseNotes: pullRequest.body ?? '',
+            allowedIssueClosures: versionInfo.isPrerelease ? [] : await this.issueClosuresFrom([pullRequest]),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: pullRequest.merge_commit_sha ?? this._context.sha,
             reason: versionInfo.isPrerelease ? 'prerelease' : 'release'
         };
+    }
+
+    private async issueClosuresFrom(pullRequests: PullRequest[]): Promise<number[]> {
+        if (!this._inputs.closeResolvedIssues) return [];
+
+        const allowed = new Set<number>();
+        for (const pullRequest of pullRequests) {
+            for (const issue of await this.issueClosuresFor(pullRequest)) allowed.add(issue);
+        }
+        return [...allowed];
+    }
+
+    private async issueClosuresFor(pullRequest: PullRequest): Promise<number[]> {
+        const candidates = ResolvedIssues.in(ReleaseNotes.withoutComments(pullRequest.body ?? ''));
+        if (!candidates.length) return [];
+
+        const description = await this._pullRequests.getDescriptionAtMerge(pullRequest.number);
+        if ('unavailableReason' in description) {
+            const issues = candidates.map(issue => `#${issue}`).join(', ');
+            this._logger.warn(`PR #${pullRequest.number}: cannot authorize closing ${issues} because ${description.unavailableReason}.`);
+            return [];
+        }
+
+        const atMerge = new Set(ResolvedIssues.in(ReleaseNotes.withoutComments(description.body)));
+        return candidates.filter(issue => atMerge.has(issue));
     }
 
     private tagFor(version: string): string {

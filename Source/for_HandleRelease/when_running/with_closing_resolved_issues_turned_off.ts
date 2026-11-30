@@ -17,7 +17,7 @@ describe('when running the post step with closing resolved issues turned off', (
 
         await new HandleRelease(
             releases,
-            aRecordedDecision(aDecisionToRelease({ releaseNotes: '- Fixed the thing (#123)' })),
+            aRecordedDecision(aDecisionToRelease({ releaseNotes: '- Fixed the thing (#123)', allowedIssueClosures: [123] })),
             issues,
             anActionContext(),
             new RecordingLogger(),

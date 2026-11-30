@@ -82,7 +82,7 @@ export class HandleRelease {
 
         this._logger.info('GitHub release created.');
 
-        await this.closeResolvedIssues(tag, notes);
+        await this.closeResolvedIssues(tag, notes, decision.allowedIssueClosures);
     }
 
     /**
@@ -93,9 +93,9 @@ export class HandleRelease {
      * publishing makes the run look as though nothing shipped.
      *
      * Read from the published notes, so an issue named only inside a comment the release does not show is not
-     * closed by it.
+     * closed by it. The main step must also have authorized the closure.
      */
-    private async closeResolvedIssues(tag: string, notes: string): Promise<void> {
+    private async closeResolvedIssues(tag: string, notes: string, allowedIssueClosures: number[] = []): Promise<void> {
         if (!this._closeResolvedIssues) {
             return;
         }
@@ -107,7 +107,13 @@ export class HandleRelease {
 
         this._logger.info(`The release notes name ${resolved.length} issue(s) as resolved: ${resolved.map(_ => `#${_}`).join(', ')}.`);
 
-        for (const issue of resolved) {
+        const allowed = new Set(allowedIssueClosures);
+        const skipped = resolved.filter(issue => !allowed.has(issue));
+        if (skipped.length > 0) {
+            this._logger.warn(`Leaving ${skipped.map(issue => `#${issue}`).join(', ')} open: the main step did not verify a reference authorizing closure.`);
+        }
+
+        for (const issue of resolved.filter(issue => allowed.has(issue))) {
             try {
                 const closed = await this._issues.close(
                     issue,
