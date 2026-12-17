@@ -12,13 +12,18 @@ const sha = 'abcabcabcabcabcabcabcabcabcabcabcabcabca';
 const tag = 'v1.2.4';
 const id = 248;
 
-describe.each([404, 503])('when the only release was cut from a branch and resolving its tag returns %s', status => {
+describe.each(['503 when reading the ref', '404 when dereferencing an annotated tag'])('when resolving the only release tag returns %s', scenario => {
     let failure: unknown;
 
     beforeEach(async () => {
         const fake = aFakeOctokit();
         fake.setReleases([{ id, tag_name: tag, target_commitish: 'main', draft: false, prerelease: false }]);
-        fake.getRef.rejects({ status });
+        if (scenario === '503 when reading the ref') {
+            fake.getRef.rejects({ status: 503 });
+        } else {
+            fake.getRef.resolves({ data: { object: { type: 'tag', sha: 'dddddddddddddddddddddddddddddddddddddddd' } } });
+            fake.getTag.rejects({ status: 404 });
+        }
 
         const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
         failure = await releases.existsForSha(sha).then(() => undefined, (error: unknown) => error);

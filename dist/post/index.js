@@ -40241,6 +40241,7 @@ class Releases {
     _releasePages = this.listReleasePages();
     _releasePageRequests = [];
     _tagCommits = new Map();
+    _missingTagRefs = new Set();
     constructor(_octokit, _context, _logger, _tagPrefix = 'v') {
         this._octokit = _octokit;
         this._context = _context;
@@ -40309,7 +40310,13 @@ class Releases {
     }
     async peelTag(tag) {
         const { owner, repo } = this._context.repo;
-        let object = (await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` })).data.object;
+        const ref = await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` }).catch((cause) => {
+            // A missing ref retires the tag for duplicate checks; a missing annotated object does not.
+            if (cause?.status === 404)
+                this._missingTagRefs.add(tag);
+            throw cause;
+        });
+        let object = ref.data.object;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
         }
@@ -40357,9 +40364,8 @@ class Releases {
         return true;
     }
     async findReleaseForSha(sha) {
-        // A recorded full SHA is definitive without a tag lookup. For any other target, only a tag
-        // resolved to a different commit or a terminal non-commit object rules out this commit. A branch
-        // can move, and a missing or unreadable tag could belong here; defer that failure until no match is found.
+        // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
+        // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
         let unresolved;
         for await (const release of this.listedReleases()) {
@@ -40379,8 +40385,11 @@ class Releases {
     async targetForDuplicateCheck(release) {
         try {
             const target = await this.commitOf(release.tag_name, release.target_commitish);
-            if (target === undefined && !release.draft)
-                throw new Error(unresolvedTagMessage(release.tag_name));
+            if (target === undefined && !release.draft) {
+                if (!this._missingTagRefs.has(release.tag_name))
+                    throw new Error(unresolvedTagMessage(release.tag_name));
+                this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);
+            }
             return target;
         }
         catch (cause) {
