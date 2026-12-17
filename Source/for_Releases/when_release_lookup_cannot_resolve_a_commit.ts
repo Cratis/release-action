@@ -57,11 +57,12 @@ describe('when repeated version checks fall back to tags', () => {
         fake.setTags([{ name: 'v1.2.3' }]);
         (await releases.getLatestReleaseVersion()).version.should.equal('1.2.3');
         (await releases.getLatestReleaseVersion()).version.should.equal('1.2.3');
-        fake.paginate.callCount.should.equal(3);
-        fake.paginate.secondCall.args.should.deep.equal([
+        fake.listReleases.callCount.should.equal(1);
+        fake.paginate.callCount.should.equal(2);
+        fake.paginate.firstCall.args.should.deep.equal([
             fake.octokit.repos.listTags, { owner: 'cratis', repo: 'release-action', per_page: 100 }
         ]);
-        fake.paginate.thirdCall.args.should.deep.equal(fake.paginate.secondCall.args);
+        fake.paginate.secondCall.args.should.deep.equal(fake.paginate.firstCall.args);
     });
 });
 
@@ -76,10 +77,10 @@ for (const error of [new Error('offline'), { status: 500 }, null, 'unavailable']
 
 describe('when listing releases fails', () => {
     it('should retain the rejected release lookup and repeat the default-version warnings in order', async () => {
-        fake.paginateRejects(new Error('offline'));
+        fake.listReleases.rejects(new Error('offline'));
         (await releases.getLatestReleaseVersion()).version.should.equal('0.0.0');
         (await releases.getLatestReleaseVersion()).version.should.equal('0.0.0');
-        fake.paginate.callCount.should.equal(1);
+        fake.listReleases.callCount.should.equal(1);
         logger.messages.should.deep.equal([
             'Could not determine the latest released version - defaulting to 0.0.0.', 'Error: offline',
             'Could not determine the latest released version - defaulting to 0.0.0.', 'Error: offline'

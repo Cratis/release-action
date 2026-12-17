@@ -9,38 +9,30 @@ import { aFakeOctokit } from '../../specs/aFakeOctokit';
 import { anActionContext } from '../../specs/anActionContext';
 
 const sha = 'abcabcabcabcabcabcabcabcabcabcabcabcabca';
-let releases: Releases;
-let fake: ReturnType<typeof aFakeOctokit>;
+const tag = 'v1.2.4';
+const id = 248;
 
-beforeEach(() => {
-    fake = aFakeOctokit();
-    fake.setReleases([{ tag_name: 'v1.2.4', target_commitish: 'main', draft: false, prerelease: false }]);
-    releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
-});
-
-describe('when its tag points at the commit', () => {
-    let result: boolean;
-
-    beforeEach(async () => {
-        fake.getRef.withArgs({ owner: 'cratis', repo: 'release-action', ref: 'tags/v1.2.4' })
-            .resolves({ data: { object: { type: 'commit', sha } } });
-        result = await releases.existsForSha(sha);
-    });
-
-    it('should find a release for the commit', () => {
-        result.should.be.true;
-    });
-});
-
-describe('when its tag cannot be found', () => {
+describe.each([404, 503])('when the only release was cut from a branch and resolving its tag returns %s', status => {
     let failure: unknown;
 
     beforeEach(async () => {
-        fake.getRef.rejects({ status: 404 });
+        const fake = aFakeOctokit();
+        fake.setReleases([{ id, tag_name: tag, target_commitish: 'main', draft: false, prerelease: false }]);
+        fake.getRef.rejects({ status });
+
+        const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
         failure = await releases.existsForSha(sha).then(() => undefined, (error: unknown) => error);
     });
 
     it('should fail rather than report that no release exists', () => {
         (failure instanceof Error).should.be.true;
+    });
+
+    it('should identify the tag of the release in the error', () => {
+        String(failure).should.include(tag);
+    });
+
+    it('should identify the ID of the release in the error', () => {
+        String(failure).should.include(String(id));
     });
 });

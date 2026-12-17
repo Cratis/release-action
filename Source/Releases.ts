@@ -13,6 +13,7 @@ import { VersionClaimedByAnotherCommit } from './VersionClaimedByAnotherCommit';
 import { WorkflowsDifferFromDefaultBranch } from './WorkflowsDifferFromDefaultBranch';
 
 type ExistingRelease = {
+    id: number;
     tag_name: string;
     target_commitish: string;
     draft: boolean;
@@ -25,16 +26,23 @@ type ExistingTag = {
 
 const commitSha = /^[0-9a-f]{40}$/i;
 const unresolvedTagMessage = (tag: string) => `Could not resolve release tag '${tag}' to a commit.`;
+const releaseLabel = (release: ExistingRelease) => `release tag '${release.tag_name}' (ID ${release.id})`;
+
+class NonCommitReleaseTag extends Error {
+    constructor(tag: string, readonly objectType: 'blob' | 'tree') {
+        super(unresolvedTagMessage(tag));
+    }
+}
 
 // A fresh instance every time - `SemVer.inc()` mutates in place, so callers must never share one.
 const noReleasesYet = () => new SemVer('0.0.0');
 
 export class Releases implements IReleases {
 
-    // Listing the releases pages through every release the repository has ever had, and a single run asks for
-    // them more than once - to work out the latest version, and to check whether this commit was already
-    // released. Holding the first answer for the lifetime of the run keeps that to one round of pagination.
-    private _all: Promise<ExistingRelease[]> | undefined;
+    // Replay fetched pages for later checks without running the rest of the listing when a match is found.
+    private readonly _releasePages = this.listReleasePages();
+    private readonly _releasePageRequests: Promise<IteratorResult<ExistingRelease[], void>>[] = [];
+    private readonly _tagCommits = new Map<string, Promise<string>>();
 
     constructor(
         readonly _octokit: Octokit,
@@ -88,14 +96,29 @@ export class Releases implements IReleases {
         return version && tags.find(candidate => this.coerceTag(candidate.name)?.version === version.version)?.name;
     }
 
-    private async resolveReleaseTag(tag: string): Promise<string> {
+    private resolveReleaseTag(tag: string): Promise<string> {
+        const cached = this._tagCommits.get(tag);
+        if (cached) return cached;
+        const lookup = this.lookupTagCommit(tag);
+        this._tagCommits.set(tag, lookup);
+        return lookup;
+    }
+
+    private async lookupTagCommit(tag: string): Promise<string> {
+        const { sha, type } = await this.peelTag(tag);
+        if (!commitSha.test(sha)) throw new Error(unresolvedTagMessage(tag));
+        if (type === 'blob' || type === 'tree') throw new NonCommitReleaseTag(tag, type);
+        if (type !== 'commit') throw new Error(unresolvedTagMessage(tag));
+        return sha;
+    }
+
+    private async peelTag(tag: string) {
         const { owner, repo } = this._context.repo;
         let object = (await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` })).data.object;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
         }
-        if (object.type !== 'commit' || !commitSha.test(object.sha)) throw new Error(unresolvedTagMessage(tag));
-        return object.sha;
+        return object;
     }
 
     async targetOf(tag: string): Promise<string | undefined> {
@@ -132,25 +155,40 @@ export class Releases implements IReleases {
     }
 
     async existsForSha(sha: string): Promise<boolean> {
-        const releases = await this.getAll();
-        const existing = releases.find(release => release.target_commitish === sha) ?? await this.findReleaseByTagCommit(releases, sha);
-        if (existing) {
-            this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
-            return true;
-        }
-
-        return false;
+        const existing = await this.findReleaseForSha(sha);
+        if (!existing) return false;
+        this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
+        return true;
     }
 
-    private async findReleaseByTagCommit(releases: ExistingRelease[], sha: string): Promise<ExistingRelease | undefined> {
-        let unresolved: ExistingRelease | undefined;
-        for (const release of releases) {
-            const target = await this.commitOf(release.tag_name, release.target_commitish);
-            if (target === sha) return release;
-            if (target === undefined && !release.draft) unresolved ??= release;
+    private async findReleaseForSha(sha: string): Promise<ExistingRelease | undefined> {
+        // A recorded full SHA is definitive without a tag lookup. For any other target, only a tag
+        // resolved to a different commit or a terminal non-commit object rules out this commit. A branch
+        // can move, and a missing or unreadable tag could belong here; defer that failure until no match is found.
+        const normalizedSha = sha.toLowerCase();
+        let unresolved: Error | undefined;
+        for await (const release of this.listedReleases()) {
+            try {
+                const target = await this.targetForDuplicateCheck(release);
+                if (target?.toLowerCase() === normalizedSha) return release;
+            } catch (cause) {
+                unresolved ??= new Error(`Could not resolve ${releaseLabel(release)} to a commit. Its target '${release.target_commitish}' could already point at '${sha}'.`, { cause });
+            }
         }
-        if (unresolved) throw new Error(unresolvedTagMessage(unresolved.tag_name));
+        if (unresolved) throw unresolved;
         return undefined;
+    }
+
+    private async targetForDuplicateCheck(release: ExistingRelease): Promise<string | undefined> {
+        try {
+            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            if (target === undefined && !release.draft) throw new Error(unresolvedTagMessage(release.tag_name));
+            return target;
+        } catch (cause) {
+            if (!(cause instanceof NonCommitReleaseTag)) throw cause;
+            this._logger.warn(`Skipping ${releaseLabel(release)}: its tag points to a Git ${cause.objectType}, not a commit.`);
+            return undefined;
+        }
     }
 
     async releasedVersionFor(sha: string): Promise<ReleasedVersion | undefined> {
@@ -300,25 +338,31 @@ export class Releases implements IReleases {
             : tag;
     }
 
-    private getAll(): Promise<ExistingRelease[]> {
-        this._all ??= this.listAll();
-        return this._all;
+    private async getAll(): Promise<ExistingRelease[]> {
+        const releases: ExistingRelease[] = [];
+        for await (const release of this.listedReleases()) releases.push(release);
+        return releases;
     }
 
-    private async listAll(): Promise<ExistingRelease[]> {
-        return this.list<ExistingRelease>(this._octokit.repos.listReleases);
+    private async *listedReleases(): AsyncGenerator<ExistingRelease, void> {
+        for (let index = 0; ; index++) {
+            this._releasePageRequests[index] ??= this._releasePages.next();
+            const page = await this._releasePageRequests[index];
+            if (page.done) return;
+            yield* page.value;
+        }
+    }
+
+    private async *listReleasePages(): AsyncGenerator<ExistingRelease[], void> {
+        const { owner, repo } = this._context.repo;
+        // Preserve GitHub's listing order and follow its next-page links only as the caller needs them.
+        for await (const page of this._octokit.paginate.iterator(this._octokit.repos.listReleases, { owner, repo, per_page: 100 })) {
+            yield page.data;
+        }
     }
 
     private async getTags(): Promise<ExistingTag[]> {
-        return this.list<ExistingTag>(this._octokit.repos.listTags);
-    }
-
-    private async list<T>(endpoint: Octokit['repos']['listReleases'] | Octokit['repos']['listTags']): Promise<T[]> {
-        const items = await this._octokit.paginate(endpoint, {
-            owner: this._context.repo.owner,
-            repo: this._context.repo.repo,
-            per_page: 100
-        });
-        return items as unknown as T[];
+        const { owner, repo } = this._context.repo;
+        return this._octokit.paginate(this._octokit.repos.listTags, { owner, repo, per_page: 100 });
     }
 }
