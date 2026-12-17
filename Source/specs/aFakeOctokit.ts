@@ -5,6 +5,7 @@ export type FakeOctokit = {
     octokit: Octokit;
     graphql: SinonStub;
     paginate: SinonStub;
+    listReleases: SinonStub;
     getCommit: SinonStub;
     getReleaseByTag: SinonStub;
     createRelease: SinonStub;
@@ -14,28 +15,37 @@ export type FakeOctokit = {
     getTag: SinonStub;
     pullsGet: SinonStub;
     setReleases(releases: unknown[]): void;
+    setReleasePages(pages: unknown[][]): void;
     setTags(tags: unknown[]): void;
     setAssociatedPullRequests(pullRequests: unknown[]): void;
-    paginateRejects(error: unknown): void;
 };
 
 /**
  * Builds a fake Octokit for a spec - just the handful of endpoints the action calls, each arrangeable. The
- * endpoints passed to `paginate` are opaque markers, so `paginate` routes on which marker it was given and
- * returns the data the spec set for it.
+ * fully paginated endpoints are opaque markers for their data; the releases endpoint is stubbed page by page.
  */
 export const aFakeOctokit = (): FakeOctokit => {
-    const listReleases = {};
+    let releasePages: unknown[][] = [[]];
     const listTags = {};
     const listPullRequestsAssociatedWithCommit = {};
 
     const store = new Map<object, unknown[]>([
-        [listReleases, []],
         [listTags, []],
         [listPullRequestsAssociatedWithCommit, []]
     ]);
 
     const paginate = sinon.stub().callsFake((endpoint: object) => Promise.resolve(store.get(endpoint) ?? []));
+    const listReleases = sinon.stub().callsFake(({ page }: { page: number }) => Promise.resolve({
+        data: releasePages[page - 1],
+        hasNext: page < releasePages.length
+    }));
+    const iterator = async function* (endpoint: SinonStub, options: object) {
+        for (let page = 1; ; page++) {
+            const response = await endpoint({ ...options, page });
+            yield response;
+            if (!response.hasNext) return;
+        }
+    };
 
     const getCommit = sinon.stub();
     const getReleaseByTag = sinon.stub();
@@ -49,7 +59,7 @@ export const aFakeOctokit = (): FakeOctokit => {
     const graphql = sinon.stub();
     const octokit = {
         graphql,
-        paginate,
+        paginate: Object.assign(paginate, { iterator }),
         repos: { get: getRepository, getContent, getCommit, getReleaseByTag, createRelease, listReleases, listTags, listPullRequestsAssociatedWithCommit },
         pulls: { get: pullsGet },
         git: { getRef, getTag }
@@ -59,6 +69,7 @@ export const aFakeOctokit = (): FakeOctokit => {
         octokit,
         graphql,
         paginate,
+        listReleases,
         getCommit,
         getReleaseByTag,
         createRelease,
@@ -67,9 +78,9 @@ export const aFakeOctokit = (): FakeOctokit => {
         getContent,
         getTag,
         pullsGet,
-        setReleases: releases => store.set(listReleases, releases),
+        setReleases: releases => { releasePages = [releases]; },
+        setReleasePages: pages => { releasePages = pages; },
         setTags: tags => store.set(listTags, tags),
-        setAssociatedPullRequests: pullRequests => store.set(listPullRequestsAssociatedWithCommit, pullRequests),
-        paginateRejects: error => paginate.callsFake(() => Promise.reject(error))
+        setAssociatedPullRequests: pullRequests => store.set(listPullRequestsAssociatedWithCommit, pullRequests)
     };
 };

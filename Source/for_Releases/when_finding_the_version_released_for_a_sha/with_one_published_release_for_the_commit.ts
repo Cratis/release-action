@@ -40,6 +40,6 @@ describe('when finding the version released for a sha with one published release
     });
 
     it('should reuse the releases already listed for the existence check', () => {
-        fake.paginate.callCount.should.equal(1);
+        fake.listReleases.callCount.should.equal(1);
     });
 });

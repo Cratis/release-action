@@ -13,7 +13,7 @@ describe('when getting the latest release version and the api call fails', () =>
 
     beforeEach(async () => {
         const fake: FakeOctokit = aFakeOctokit();
-        fake.paginateRejects(new Error('nope'));
+        fake.listReleases.rejects(new Error('nope'));
 
         const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
         result = await releases.getLatestReleaseVersion();
