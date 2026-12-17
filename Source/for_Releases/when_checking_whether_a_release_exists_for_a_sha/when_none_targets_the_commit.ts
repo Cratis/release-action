@@ -11,8 +11,10 @@ describe('when checking whether a release exists for a sha that none targets', (
     beforeEach(async () => {
         const fake: FakeOctokit = aFakeOctokit();
         fake.setReleases([
-            { tag_name: 'v1.0.0', target_commitish: 'somethingelse', draft: false, prerelease: false }
+            { tag_name: 'v1.0.0', target_commitish: 'main', draft: false, prerelease: false }
         ]);
+        fake.getRef.withArgs({ owner: 'cratis', repo: 'release-action', ref: 'tags/v1.0.0' })
+            .resolves({ data: { object: { type: 'commit', sha: 'cccccccccccccccccccccccccccccccccccccccc' } } });
 
         const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
         result = await releases.existsForSha('abcabcabcabcabcabcabcabcabcabcabcabcabca');
