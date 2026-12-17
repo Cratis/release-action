@@ -43,6 +43,7 @@ export class Releases implements IReleases {
     private readonly _releasePages = this.listReleasePages();
     private readonly _releasePageRequests: Promise<IteratorResult<ExistingRelease[], void>>[] = [];
     private readonly _tagCommits = new Map<string, Promise<string>>();
+    private readonly _missingTagRefs = new Set<string>();
 
     constructor(
         readonly _octokit: Octokit,
@@ -114,7 +115,12 @@ export class Releases implements IReleases {
 
     private async peelTag(tag: string) {
         const { owner, repo } = this._context.repo;
-        let object = (await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` })).data.object;
+        const ref = await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` }).catch((cause: unknown) => {
+            // A missing ref retires the tag for duplicate checks; a missing annotated object does not.
+            if ((cause as { status?: number })?.status === 404) this._missingTagRefs.add(tag);
+            throw cause;
+        });
+        let object = ref.data.object;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
         }
@@ -162,9 +168,8 @@ export class Releases implements IReleases {
     }
 
     private async findReleaseForSha(sha: string): Promise<ExistingRelease | undefined> {
-        // A recorded full SHA is definitive without a tag lookup. For any other target, only a tag
-        // resolved to a different commit or a terminal non-commit object rules out this commit. A branch
-        // can move, and a missing or unreadable tag could belong here; defer that failure until no match is found.
+        // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
+        // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
         let unresolved: Error | undefined;
         for await (const release of this.listedReleases()) {
@@ -182,7 +187,10 @@ export class Releases implements IReleases {
     private async targetForDuplicateCheck(release: ExistingRelease): Promise<string | undefined> {
         try {
             const target = await this.commitOf(release.tag_name, release.target_commitish);
-            if (target === undefined && !release.draft) throw new Error(unresolvedTagMessage(release.tag_name));
+            if (target === undefined && !release.draft) {
+                if (!this._missingTagRefs.has(release.tag_name)) throw new Error(unresolvedTagMessage(release.tag_name));
+                this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);
+            }
             return target;
         } catch (cause) {
             if (!(cause instanceof NonCommitReleaseTag)) throw cause;
