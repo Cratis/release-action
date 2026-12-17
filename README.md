@@ -240,9 +240,9 @@ For a `pull_request` event with a body, pass the event's body and the version de
 ```
 
 A `push` event has no pull request body. The release action does not output the resolved notes, and its post
-step publishes them at the end of the release job. With the default-branch `push` trigger and `contents: write`
-permissions shown below, fetch the published body by tag in a dependent job and pass it to Playbill as
-`body-file`:
+step publishes them at the end of the release job. With the default-branch `push` trigger (see
+[Choosing a trigger](#choosing-a-trigger)), fetch the published body by tag in a dependent job and pass it to
+Playbill as `body-file`. The capture job commits the notes, so it needs `contents: write`:
 
 ```yaml
 jobs:
@@ -261,6 +261,8 @@ jobs:
     needs: release
     if: needs.release.outputs.should-publish == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
