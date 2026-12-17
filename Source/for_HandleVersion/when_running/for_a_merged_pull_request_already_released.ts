@@ -19,6 +19,7 @@ describe('when running the main step for a merged pull request that was already 
         }));
 
         mainStep.releases.existsForSha.withArgs(testMergeCommitSha).resolves(true);
+        mainStep.releases.releasedVersionFor.withArgs(testMergeCommitSha).resolves({ version: '1.2.4', tag: 'v1.2.4' });
 
         decision = await mainStep.run();
     });
@@ -33,5 +34,9 @@ describe('when running the main step for a merged pull request that was already 
 
     it('should say that it was already released', () => {
         decision.reason.should.equal('already-released');
+    });
+
+    it('should carry the released version and tag', () => {
+        decision.should.include({ releasedVersion: '1.2.4', releasedTag: 'v1.2.4' });
     });
 });

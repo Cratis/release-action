@@ -40335,6 +40335,23 @@ class Releases {
         }
         return false;
     }
+    async releasedVersionFor(sha) {
+        const published = (await this.getAll()).filter(release => release.target_commitish === sha && !release.draft && !release.prerelease);
+        if (published.length > 1) {
+            const tags = published.map(release => release.tag_name).join(', ');
+            this._logger.warn(`More than one published release targets commit '${sha}': ${tags}`);
+        }
+        if (published.length !== 1)
+            return undefined;
+        const tag = published[0].tag_name;
+        const version = this.stripTagPrefix(tag);
+        const parsed = semver_default().parse(version);
+        if (parsed?.version !== version)
+            return undefined;
+        if (parsed.prerelease.length > 0)
+            return undefined;
+        return { tag, version };
+    }
     async create(release) {
         const { owner, repo } = this._context.repo;
         try {

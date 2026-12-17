@@ -14,4 +14,6 @@ export const setOutputsFrom = (decision: ReleaseDecision): void => {
     setOutput('previous-version', decision.previousVersion);
     setOutput('reason', decision.reason);
     if (decision.pullRequests) setOutput('pull-requests', decision.pullRequests.join(','));
+    setOutput('released-version', decision.releasedVersion ?? '');
+    setOutput('released-tag', decision.releasedTag ?? '');
 };

@@ -15,6 +15,7 @@ import { ReleaseDecision, nothingToRelease } from './ReleaseDecision';
 import { ReleaseNotes } from './ReleaseNotes';
 import { ResolvedIssues } from './ResolvedIssues';
 import { PullRequest, isFromDependabot, isMerged } from './PullRequest';
+import { VersionInfo } from './VersionInfo';
 
 /**
  * The main step of the action. Works out which version - if any - this run should produce, and records that
@@ -112,7 +113,7 @@ export class HandleVersion {
             const explanation = reason === 'already-released'
                 ? `A release already exists for commit '${upper}' - pending PRs ${this.pendingNumbers(included)} will not be released again.`
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
-            return this.skipPending(included, reason, explanation);
+            return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
         const releaseNotes = AggregatedReleaseNotes.merge(included, this._logger);
         return {
@@ -222,7 +223,7 @@ export class HandleVersion {
 
         // `getNextVersionFor` knows which of the no-release paths it took; anything it did not name is a
         // merged pull request that carried no label, which is the one worth failing a workflow over.
-        if (!version) return nothingToRelease(versionInfo.reason ?? 'no-label');
+        if (!version) return { ...nothingToRelease(versionInfo.reason ?? 'no-label'), ...this.releasedOf(versionInfo) };
 
         return {
             shouldPublish: true,
@@ -239,6 +240,10 @@ export class HandleVersion {
             targetCommitish: pullRequest.merge_commit_sha ?? this._context.sha,
             reason: versionInfo.isPrerelease ? 'prerelease' : 'release'
         };
+    }
+
+    private releasedOf({ released }: VersionInfo): Pick<ReleaseDecision, 'releasedVersion' | 'releasedTag'> {
+        return released ? { releasedVersion: released.version, releasedTag: released.tag } : {};
     }
 
     private async issueClosuresFrom(pullRequests: PullRequest[]): Promise<number[]> {

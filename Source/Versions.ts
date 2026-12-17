@@ -68,13 +68,10 @@ export class Versions implements IVersions {
         // second, higher one from the same commit - and, worse, publish artifacts for it before the post step
         // gets a chance to notice. Deciding it here rather than only when creating the release means
         // `should-publish` is false too, so the publishing jobs downstream skip along with it.
-        const alreadyReleased = pullRequest.merge_commit_sha
-            && await this._releases.existsForSha(pullRequest.merge_commit_sha);
-
-        if (alreadyReleased) {
-            this._logger.info(
-                `A release already exists for commit '${pullRequest.merge_commit_sha}' - nothing will be released again.`);
-            return VersionInfo.noReleaseBecause('already-released');
+        const sha = pullRequest.merge_commit_sha;
+        if (sha && await this._releases.existsForSha(sha)) {
+            this._logger.info(`A release already exists for commit '${sha}' - nothing will be released again.`);
+            return await this.alreadyReleased(sha);
         }
 
         return await this.nextVersionFor(bump);
@@ -82,7 +79,7 @@ export class Versions implements IVersions {
 
     async nextVersionFor(bump: Bump, targetCommitish?: string): Promise<VersionInfo> {
         if (targetCommitish && await this._releases.existsForSha(targetCommitish)) {
-            return VersionInfo.noReleaseBecause('already-released');
+            return await this.alreadyReleased(targetCommitish);
         }
         const latest = await this._releases.getLatestReleaseVersion();
 
@@ -93,6 +90,17 @@ export class Versions implements IVersions {
         this._logger.info(`New version is '${version.version}'`);
 
         return VersionInfo.releaseOf(version, false, previousVersion);
+    }
+
+    private async alreadyReleased(sha: string): Promise<VersionInfo> {
+        const released = await this._releases.releasedVersionFor(sha);
+        if (released) {
+            this._logger.info(`Publication can resume at ${released.version} (${released.tag}).`);
+        } else {
+            this._logger.warn(
+                `No single published release with a canonical stable version could be resolved for commit '${sha}' - released-version is empty.`);
+        }
+        return VersionInfo.alreadyReleased(released);
     }
 
     /**

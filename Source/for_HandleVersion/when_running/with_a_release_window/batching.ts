@@ -151,9 +151,16 @@ describe('when a pending PR carries more than one intent', () => {
 describe('when the batch target already has a release', () => {
     beforeEach(async () => {
         context.releases.existsForSha.resolves(true);
+        context.releases.releasedVersionFor.withArgs('upper').resolves({ version: '1.2.4', tag: 'v1.2.4' });
         await context.run([context.merged(1, ['patch'], 120)]);
     });
     it('should never publish a second version', () => context.result.reason.should.equal('already-released'));
+    it('should carry the released version', () => {
+        context.result.should.include({ releasedVersion: '1.2.4', releasedTag: 'v1.2.4' });
+    });
+    it('should not publish or create a release', () => {
+        context.result.should.include({ shouldPublish: false, shouldCreateRelease: false });
+    });
     it('should explain that the target commit already has a release', () => {
         const explanation = "A release already exists for commit 'upper' - pending PRs #1 will not be released again.";
         context.logger.messages.should.include(explanation);

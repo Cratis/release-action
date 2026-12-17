@@ -64,6 +64,10 @@ outputs:
     description: "Comma-separated numbers of the included pull requests in a batched decision. Empty when nothing is pending. Not set in single-PR mode."
   reason:
     description: "Why the action decided what it decided - 'release' or 'prerelease' when something is published, otherwise one of 'no-pull-request', 'not-merged', 'no-label', 'no-release', 'dependabot', 'already-released', 'no-prerelease-version', 'placeholder-version', 'batched', 'nothing-pending' or 'error'. Lets a workflow fail on the reasons that cost a release ('no-label', 'error') without failing on the ones that are expected."
+  released-version:
+    description: "When reason is 'already-released': the version of the published release that already points at this commit, so publishing jobs can resume at that exact version. Empty otherwise, and empty when no single published release with a canonical stable version can be resolved."
+  released-tag:
+    description: "When reason is 'already-released': the tag of the published release that already points at this commit. Empty otherwise, and empty when no single published release with a canonical stable version can be resolved."
 
 branding:
   icon: "tag"
