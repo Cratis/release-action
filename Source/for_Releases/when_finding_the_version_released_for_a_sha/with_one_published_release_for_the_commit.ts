@@ -18,11 +18,13 @@ describe('when finding the version released for a sha with one published release
     beforeEach(async () => {
         fake = aFakeOctokit();
         fake.setReleases([
-            { tag_name: 'v1.2.5', target_commitish: 'another-commit', draft: false, prerelease: false },
+            { tag_name: 'v1.2.5', target_commitish: 'main', draft: false, prerelease: false },
             { tag_name: 'v1.2.6', target_commitish: sha, draft: true, prerelease: false },
             { tag_name: 'v1.2.7-rc.0', target_commitish: sha, draft: false, prerelease: true },
             { tag_name: 'v1.2.4', target_commitish: sha, draft: false, prerelease: false }
         ]);
+        fake.getRef.withArgs({ owner: 'cratis', repo: 'release-action', ref: 'tags/v1.2.5' })
+            .resolves({ data: { object: { type: 'commit', sha: 'cccccccccccccccccccccccccccccccccccccccc' } } });
         const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
         await releases.existsForSha(sha);
 

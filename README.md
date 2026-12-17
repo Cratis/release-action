@@ -220,7 +220,9 @@ skipped - a release does not close a pull request.
 
 ## Showing the release notes in your application
 
-The release notes are published as the GitHub release, which is where the action's job ends. An application that wants to show them to its own users - a "what's new" dialog, a releases page, an unread badge - keeps them in the repository and embeds them in the build. [`playbill-capture`](https://github.com/Cratis/Showrunner/blob/main/.github/actions/playbill-capture/README.md), from [Cratis Showrunner](https://github.com/Cratis/Showrunner), is the companion action for that. Run it after this one, with the version this one decided:
+The release notes are published as the GitHub release, which is where the action's job ends. An application that wants to show them to its own users - a "what's new" dialog, a releases page, an unread badge - keeps them in the repository and embeds them in the build. [`playbill-capture`](https://github.com/Cratis/Showrunner/blob/main/.github/actions/playbill-capture/README.md), from [Cratis Showrunner](https://github.com/Cratis/Showrunner), is the companion action for that.
+
+For a `pull_request` event with a body, pass the event's body and the version decided by the release action:
 
 ```yaml
 - name: Release
@@ -237,7 +239,53 @@ The release notes are published as the GitHub release, which is where the action
     commit: true
 ```
 
-It writes the notes, and the images they refer to, to `<output>/<version>/<version>.md`, and can commit them. The `Cratis.Showrunner.Playbill` package then embeds that folder and serves it, and its React components show it. A repository that releases from several merged pull requests at once can aggregate them first. Everything is described in the [Playbill documentation](https://github.com/Cratis/Showrunner/blob/main/Documentation/Playbill/index.md).
+A `push` event has no pull request body. The release action does not output the resolved notes, and its post
+step publishes them at the end of the release job. With the default-branch `push` trigger (see
+[Choosing a trigger](#choosing-a-trigger)), fetch the published body by tag in a dependent job and pass it to
+Playbill as `body-file`. The capture job commits the notes, so it needs `contents: write`:
+
+```yaml
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      should-publish: ${{ steps.release.outputs.should-publish }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Release
+        id: release
+        uses: cratis/release-action@v1
+
+  capture-notes:
+    needs: release
+    if: needs.release.outputs.should-publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read published release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          gh release view --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' -- "$RELEASE_TAG" \
+            > "$RUNNER_TEMP/playbill-body.md"
+
+      - name: Capture release notes
+        uses: Cratis/Showrunner/.github/actions/playbill-capture@v2.19.0
+        with:
+          version: ${{ needs.release.outputs.version }}
+          body-file: ${{ runner.temp }}/playbill-body.md
+          output: Source/Host/ReleaseNotes
+          commit: true
+```
+
+This captures the notes after publication, so they are not part of artifacts already built in the release job.
+
+Playbill writes the notes, and the images they refer to, to `<output>/<version>/<version>.md`, and can commit them. The `Cratis.Showrunner.Playbill` package then embeds that folder and serves it, and its React components show it. A repository that releases from several merged pull requests at once can aggregate them first. Everything is described in the [Playbill documentation](https://github.com/Cratis/Showrunner/blob/main/Documentation/Playbill/index.md).
 
 ## Choosing a trigger
 

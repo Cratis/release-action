@@ -11,7 +11,11 @@ import { RecordingLogger } from '../../specs/RecordingLogger';
 import { aFakeOctokit } from '../../specs/aFakeOctokit';
 import { anActionContext } from '../../specs/anActionContext';
 
-describe.each(['v1.2.5', 'invalid'])('when finding the version released for a sha with published tags v1.2.4 and %s', secondTag => {
+describe.each([
+    { secondTag: 'v1.2.5', branch: undefined },
+    { secondTag: 'invalid', branch: undefined },
+    { secondTag: 'v1.2.5', branch: 'main' }
+])('when finding the version released for a sha with published tags v1.2.4 and $secondTag (branch: $branch)', ({ secondTag, branch }) => {
     let result: ReleasedVersion | undefined;
     let warn: SinonSpy;
 
@@ -20,8 +24,12 @@ describe.each(['v1.2.5', 'invalid'])('when finding the version released for a sh
         const fake = aFakeOctokit();
         fake.setReleases([
             { tag_name: 'v1.2.4', target_commitish: sha, draft: false, prerelease: false },
-            { tag_name: secondTag, target_commitish: sha, draft: false, prerelease: false }
+            { tag_name: secondTag, target_commitish: branch ?? sha, draft: false, prerelease: false }
         ]);
+        if (branch) {
+            fake.getRef.withArgs({ owner: 'cratis', repo: 'release-action', ref: `tags/${secondTag}` })
+                .resolves({ data: { object: { type: 'commit', sha } } });
+        }
         const logger = new RecordingLogger();
         warn = sinon.spy(logger, 'warn');
         const releases = new Releases(fake.octokit, anActionContext(), logger);
