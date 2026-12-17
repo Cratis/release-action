@@ -38,7 +38,7 @@ describe('when resolving the stable release lower bound', () => {
         message.should.include('Could not resolve release tag');
     });
     it('should propagate API failures instead of treating all history as unreleased', async () => {
-        fake.paginateRejects(new Error('API denied'));
+        fake.listReleases.rejects(new Error('API denied'));
         let message = '';
         try { await releases.getLatestReleaseCommit(); } catch (error) { message = String(error); }
         message.should.include('API denied');

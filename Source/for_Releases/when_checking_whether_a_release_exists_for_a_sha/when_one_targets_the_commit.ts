@@ -7,13 +7,14 @@ import { anActionContext } from '../../specs/anActionContext';
 
 describe('when checking whether a release exists for a sha that one targets', () => {
     const sha = 'abcabcabcabcabcabcabcabcabcabcabcabcabca';
+    let fake: FakeOctokit;
     let result: boolean;
 
     beforeEach(async () => {
-        const fake: FakeOctokit = aFakeOctokit();
+        fake = aFakeOctokit();
         fake.setReleases([
-            { tag_name: 'v1.0.0', target_commitish: 'somethingelse', draft: false, prerelease: false },
-            { tag_name: 'v1.2.3', target_commitish: sha, draft: false, prerelease: false }
+            { id: 1, tag_name: 'v1.0.0', target_commitish: 'cccccccccccccccccccccccccccccccccccccccc', draft: false, prerelease: false },
+            { id: 2, tag_name: 'v1.2.3', target_commitish: sha, draft: false, prerelease: false }
         ]);
 
         const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
@@ -22,5 +23,9 @@ describe('when checking whether a release exists for a sha that one targets', ()
 
     it('should exist', () => {
         result.should.be.true;
+    });
+
+    it('should not look up tags for releases targeting full SHAs', () => {
+        fake.getRef.called.should.be.false;
     });
 });

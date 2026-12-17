@@ -5,26 +5,29 @@ import { RecordingLogger } from '../specs/RecordingLogger';
 import { FakeOctokit, aFakeOctokit } from '../specs/aFakeOctokit';
 import { anActionContext } from '../specs/anActionContext';
 
-// Working out the version and checking whether the commit was already released both need the full list of
-// releases, and listing them pages through every release the repository has ever had. Asking twice doubles
-// that for no reason, so the first answer is held for the lifetime of the run.
+// The existence check can stop early, but the version check still needs all releases, including saved pages.
 describe('when more than one check needs the releases', () => {
     const sha = 'abcabcabcabcabcabcabcabcabcabcabcabcabca';
     let fake: FakeOctokit;
+    let version: string;
 
     beforeEach(async () => {
         fake = aFakeOctokit();
-        fake.setReleases([
-            { tag_name: 'v1.2.3', target_commitish: sha, draft: false, prerelease: false }
+        fake.setReleasePages([
+            [{ id: 2, tag_name: 'v1.2.3', target_commitish: sha, draft: false, prerelease: false }],
+            [{ id: 1, tag_name: 'v2.0.0', target_commitish: 'cccccccccccccccccccccccccccccccccccccccc', draft: false, prerelease: false }]
         ]);
 
         const releases = new Releases(fake.octokit, anActionContext(), new RecordingLogger());
-
-        await releases.getLatestReleaseVersion();
         await releases.existsForSha(sha);
+        version = (await releases.getLatestReleaseVersion()).version;
     });
 
-    it('should list the releases only once', () => {
-        fake.paginate.callCount.should.equal(1);
+    it('should still find the highest version across all pages', () => {
+        version.should.equal('2.0.0');
+    });
+
+    it('should fetch each page only once', () => {
+        fake.listReleases.callCount.should.equal(2);
     });
 });
