@@ -144,19 +144,28 @@ export class Releases implements IReleases {
     }
 
     async releasedVersionFor(sha: string): Promise<ReleasedVersion | undefined> {
-        const published = (await this.getAll()).filter(release => release.target_commitish === sha && !release.draft && !release.prerelease);
-        if (published.length > 1) {
-            const tags = published.map(release => release.tag_name).join(', ');
-            this._logger.warn(`More than one published release targets commit '${sha}': ${tags}`);
+        const tags = await this.publishedTagsFor(sha);
+        if (tags.length > 1) {
+            this._logger.warn(`More than one published release targets commit '${sha}': ${tags.join(', ')}`);
         }
-        if (published.length !== 1) return undefined;
+        if (tags.length !== 1) return undefined;
 
-        const tag = published[0].tag_name;
+        const [tag] = tags;
         const version = this.stripTagPrefix(tag);
         const parsed = semver.parse(version);
         if (parsed?.version !== version) return undefined;
         if (parsed.prerelease.length > 0) return undefined;
         return { tag, version };
+    }
+
+    private async publishedTagsFor(sha: string): Promise<string[]> {
+        const tags: string[] = [];
+        for (const release of await this.getAll()) {
+            if (release.draft || release.prerelease) continue;
+            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            if (target === sha) tags.push(release.tag_name);
+        }
+        return tags;
     }
 
     async create(release: Release): Promise<void> {
