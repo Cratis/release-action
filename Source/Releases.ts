@@ -24,6 +24,7 @@ type ExistingTag = {
 };
 
 const commitSha = /^[0-9a-f]{40}$/i;
+const unresolvedTagMessage = (tag: string) => `Could not resolve release tag '${tag}' to a commit.`;
 
 // A fresh instance every time - `SemVer.inc()` mutates in place, so callers must never share one.
 const noReleasesYet = () => new SemVer('0.0.0');
@@ -93,7 +94,7 @@ export class Releases implements IReleases {
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
         }
-        if (object.type !== 'commit' || !commitSha.test(object.sha)) throw new Error(`Could not resolve release tag '${tag}' to a commit.`);
+        if (object.type !== 'commit' || !commitSha.test(object.sha)) throw new Error(unresolvedTagMessage(tag));
         return object.sha;
     }
 
@@ -102,7 +103,11 @@ export class Releases implements IReleases {
 
         try {
             const existing = await this._octokit.repos.getReleaseByTag({ owner, repo, tag });
-            const target = await this.commitOf(tag, existing.data.target_commitish);
+            const commit = await this.commitOf(tag, existing.data.target_commitish);
+            if (commit === undefined && !existing.data.draft) throw new Error(unresolvedTagMessage(tag));
+
+            // A draft release may not have a tag yet - all there is to compare is what it records.
+            const target = commit ?? existing.data.target_commitish;
             this._logger.info(`A release already exists for tag '${tag}', pointing at '${target}'.`);
             return target;
         } catch (ex) {
@@ -115,26 +120,20 @@ export class Releases implements IReleases {
      * The commit a release points at. This action always creates releases with a commit, but a release created by
      * hand records the branch it was cut from - `main` - and only its tag says which commit that was.
      */
-    private async commitOf(tag: string, targetCommitish: string): Promise<string> {
+    private async commitOf(tag: string, targetCommitish: string): Promise<string | undefined> {
         if (commitSha.test(targetCommitish)) return targetCommitish;
 
-        const { owner, repo } = this._context.repo;
         try {
-            const ref = await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` });
-            if (ref.data.object.type !== 'tag') return ref.data.object.sha;
-
-            // An annotated tag points at a tag object, which in turn points at the commit.
-            const annotated = await this._octokit.git.getTag({ owner, repo, tag_sha: ref.data.object.sha });
-            return annotated.data.object.sha;
+            return await this.resolveReleaseTag(tag);
         } catch (ex) {
-            // A draft release has no tag yet - all there is to compare is what the release itself records.
-            if ((ex as { status?: number }).status === 404) return targetCommitish;
+            if ((ex as { status?: number }).status === 404) return undefined;
             throw ex;
         }
     }
 
     async existsForSha(sha: string): Promise<boolean> {
-        const existing = (await this.getAll()).find(release => release.target_commitish === sha);
+        const releases = await this.getAll();
+        const existing = releases.find(release => release.target_commitish === sha) ?? await this.findReleaseByTagCommit(releases, sha);
         if (existing) {
             this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
             return true;
@@ -143,8 +142,20 @@ export class Releases implements IReleases {
         return false;
     }
 
+    private async findReleaseByTagCommit(releases: ExistingRelease[], sha: string): Promise<ExistingRelease | undefined> {
+        let unresolved: ExistingRelease | undefined;
+        for (const release of releases) {
+            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            if (target === sha) return release;
+            if (target === undefined && !release.draft) unresolved ??= release;
+        }
+        if (unresolved) throw new Error(unresolvedTagMessage(unresolved.tag_name));
+        return undefined;
+    }
+
     async releasedVersionFor(sha: string): Promise<ReleasedVersion | undefined> {
         const tags = await this.publishedTagsFor(sha);
+        if (tags === undefined) return undefined;
         if (tags.length > 1) {
             this._logger.warn(`More than one published release targets commit '${sha}': ${tags.join(', ')}`);
         }
@@ -158,11 +169,15 @@ export class Releases implements IReleases {
         return { tag, version };
     }
 
-    private async publishedTagsFor(sha: string): Promise<string[]> {
+    private async publishedTagsFor(sha: string): Promise<string[] | undefined> {
         const tags: string[] = [];
         for (const release of await this.getAll()) {
             if (release.draft || release.prerelease) continue;
             const target = await this.commitOf(release.tag_name, release.target_commitish);
+            if (target === undefined) {
+                this._logger.warn(unresolvedTagMessage(release.tag_name));
+                return undefined;
+            }
             if (target === sha) tags.push(release.tag_name);
         }
         return tags;
