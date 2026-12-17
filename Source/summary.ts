@@ -17,6 +17,7 @@ export const summaryRowsFor = (decision: ReleaseDecision): [string, string][] =>
     ['Create release', yesNo(decision.shouldCreateRelease)],
     ['Version', orDash(decision.version)],
     ['Tag', orDash(decision.tag)],
+    ...(decision.releasedVersion ? [['Released version', `${decision.releasedVersion} (${decision.releasedTag})`] as [string, string]] : []),
     ['Previous version', orDash(decision.previousVersion)],
     ['Prerelease', yesNo(decision.isPrerelease)],
     ['Isolated for pull request', yesNo(decision.isIsolatedForPullRequest)],

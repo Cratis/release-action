@@ -13,6 +13,7 @@ describe('when getting the next version for a merged pull request that was alrea
     beforeEach(async () => {
         releases = someReleases();
         releases.existsForSha.withArgs(testMergeCommitSha).resolves(true);
+        releases.releasedVersionFor.withArgs(testMergeCommitSha).resolves({ version: '1.2.4', tag: 'v1.2.4' });
 
         const versions = new Versions(releases, new RecordingLogger());
 
@@ -30,5 +31,9 @@ describe('when getting the next version for a merged pull request that was alrea
 
     it('should say that it was already released', () => {
         result.reason?.should.equal('already-released');
+    });
+
+    it('should carry the released version', () => {
+        result.should.have.property('released').that.deep.equals({ version: '1.2.4', tag: 'v1.2.4' });
     });
 });

@@ -308,6 +308,8 @@ so the notes, and the issues they close, come only from that input.
 | isolated-for-pull-request | Boolean telling whether or not it should be an isolated release for the pull request only |
 | previous-version | The version the new version was bumped from, or empty when there is no predecessor |
 | reason | Why the action decided what it decided - see [Acting on the reason](#acting-on-the-reason) |
+| released-version | The existing published release's unprefixed version on `already-released` (e.g. `1.2.4`), when a single release with a canonical stable version can be resolved. Empty otherwise. |
+| released-tag | The existing published release's tag on `already-released` (e.g. `v1.2.4`), when `released-version` is set. Empty otherwise. |
 
 ## Acting on the reason
 
@@ -323,7 +325,7 @@ run behind. The `reason` output says which it was.
 | `not-merged` | The pull request was closed without being merged | yes |
 | `no-release` | The pull request was merged carrying the `no-release` label - a decision, not an omission | yes |
 | `dependabot` | The pull request was raised by Dependabot | yes |
-| `already-released` | A release already exists for this commit - a re-run | yes |
+| `already-released` | A release already exists for this commit - publishing jobs can opt in to [resume at `released-version`](#re-running-a-release) | yes |
 | `no-prerelease-version` | An open pull request that yields no prerelease | yes |
 | `placeholder-version` | A manual run left at the `0.0.0` placeholder | yes |
 | **`no-label`** | **Merged, but carries no version label - the release was lost** | **no** |
@@ -355,11 +357,36 @@ For that to work the `release` job has to expose the output:
 
 ## Re-running a release
 
-Working the version out again after a release has been cut would bump from the version just released and cut a
-second, higher one from the same commit. The action does not: when a release already exists for the commit it
-resolves to `already-released` with `should-publish` false, so the publishing jobs skip along with it. That
-makes re-running a completed run safe - which matters most on `push`, where re-running the workflow is the
-natural response to a publishing step that failed for its own reasons.
+When a release already exists for the commit, the action returns `already-released` with `should-publish`
+false. It does not bump the version, push a tag, or create a release. Workflows that do not opt in still skip
+their publishing jobs as before.
+
+To finish a partially failed publish, opt in by exposing `released-version` from the `release` job and using it
+as the version for resumed publishing jobs:
+
+```yml
+  release:
+    outputs:
+      publish: ${{ steps.release.outputs.should-publish }}
+      version: ${{ steps.release.outputs.version }}
+      reason: ${{ steps.release.outputs.reason }}
+      released-version: ${{ steps.release.outputs.released-version }}
+  publish-nuget:
+    needs: [release]
+    if: needs.release.outputs.publish == 'true' || needs.release.outputs.released-version != ''
+    env:
+      VERSION: ${{ needs.release.outputs.publish == 'true' && needs.release.outputs.version || needs.release.outputs.released-version }}
+```
+
+- Make every resumed publisher safe to run again for a version that already exists. Use `--skip-duplicate`
+  for NuGet, skip an npm version that already exists, and check for an existing mutable tag such as a Docker
+  image tag before pushing it. A re-run of a fully successful publish may enter these jobs too.
+- Keep side effects such as repository dispatches and notifications gated on `publish == 'true'` only.
+- For `already-released`, make `verify-published` fail if `released-version` is empty. Otherwise verify that
+  version in every registry instead of treating `already-released` as success.
+
+In batch mode an already-released pending target that is not the latest stable release can trigger a resume on
+each scheduled run. The same checks for existing versions apply.
 
 A release run whose commit has different `.github/workflows` than the default branch - another pull request changed
 workflows on the default branch after it started - cannot create the release: the `GITHUB_TOKEN` may not tag such a

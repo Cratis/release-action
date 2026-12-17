@@ -1,6 +1,7 @@
 import { SemVer } from 'semver';
 
 import { Release } from './Release';
+import { ReleasedVersion } from './ReleasedVersion';
 
 /**
  * Defines the GitHub releases of the repository the action is running for.
@@ -26,6 +27,12 @@ export interface IReleases {
      * Whether a release already points at a commit.
      */
     existsForSha(sha: string): Promise<boolean>;
+
+    /**
+     * The single published (non-draft, non-prerelease) release targeting the commit, or undefined when there
+     * is none or more than one, or when its tag without the prefix is not a canonical stable SemVer version.
+     */
+    releasedVersionFor(sha: string): Promise<ReleasedVersion | undefined>;
 
     /**
      * Creates the release. When a release for the tag turns out to exist already, it is left alone if it points

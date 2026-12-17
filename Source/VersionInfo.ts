@@ -1,5 +1,6 @@
 import { SemVer } from 'semver';
 
+import { ReleasedVersion } from './ReleasedVersion';
 import { NotReleasedReason } from './ReleaseReason';
 
 /**
@@ -11,7 +12,8 @@ export class VersionInfo {
         readonly version: SemVer | undefined,
         readonly isIsolatedForPullRequest: boolean,
         readonly previousVersion: string,
-        readonly reason: NotReleasedReason | undefined) {
+        readonly reason: NotReleasedReason | undefined,
+        readonly released?: ReleasedVersion) {
     }
 
     /**
@@ -21,6 +23,10 @@ export class VersionInfo {
      */
     static noReleaseBecause(reason: NotReleasedReason): VersionInfo {
         return new VersionInfo(undefined, false, '', reason);
+    }
+
+    static alreadyReleased(released: ReleasedVersion | undefined): VersionInfo {
+        return new VersionInfo(undefined, false, '', 'already-released', released);
     }
 
     /**

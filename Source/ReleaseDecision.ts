@@ -36,6 +36,12 @@ export type ReleaseDecision = {
      */
     tag: string;
 
+    /** The existing published version when an already-released commit can resume publication. */
+    releasedVersion?: string;
+
+    /** The existing published tag paired with {@link releasedVersion}. */
+    releasedTag?: string;
+
     isPrerelease: boolean;
     isIsolatedForPullRequest: boolean;
     releaseNotes: string;

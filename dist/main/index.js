@@ -40309,7 +40309,7 @@ class HandleVersion {
             const explanation = reason === 'already-released'
                 ? `A release already exists for commit '${upper}' - pending PRs ${this.pendingNumbers(included)} will not be released again.`
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
-            return this.skipPending(included, reason, explanation);
+            return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
         const releaseNotes = AggregatedReleaseNotes.merge(included, this._logger);
         return {
@@ -40405,7 +40405,7 @@ class HandleVersion {
         // `getNextVersionFor` knows which of the no-release paths it took; anything it did not name is a
         // merged pull request that carried no label, which is the one worth failing a workflow over.
         if (!version)
-            return nothingToRelease(versionInfo.reason ?? 'no-label');
+            return { ...nothingToRelease(versionInfo.reason ?? 'no-label'), ...this.releasedOf(versionInfo) };
         return {
             shouldPublish: true,
             // A prerelease is an artifact belonging to a pull request, not a release of the repository.
@@ -40420,6 +40420,9 @@ class HandleVersion {
             targetCommitish: pullRequest.merge_commit_sha ?? this._context.sha,
             reason: versionInfo.isPrerelease ? 'prerelease' : 'release'
         };
+    }
+    releasedOf({ released }) {
+        return released ? { releasedVersion: released.version, releasedTag: released.tag } : {};
     }
     async issueClosuresFrom(pullRequests) {
         if (!this._inputs.closeResolvedIssues)
@@ -40888,6 +40891,23 @@ class Releases {
         }
         return false;
     }
+    async releasedVersionFor(sha) {
+        const published = (await this.getAll()).filter(release => release.target_commitish === sha && !release.draft && !release.prerelease);
+        if (published.length > 1) {
+            const tags = published.map(release => release.tag_name).join(', ');
+            this._logger.warn(`More than one published release targets commit '${sha}': ${tags}`);
+        }
+        if (published.length !== 1)
+            return undefined;
+        const tag = published[0].tag_name;
+        const version = this.stripTagPrefix(tag);
+        const parsed = semver_default().parse(version);
+        if (parsed?.version !== version)
+            return undefined;
+        if (parsed.prerelease.length > 0)
+            return undefined;
+        return { tag, version };
+    }
     async create(release) {
         const { owner, repo } = this._context.repo;
         try {
@@ -41039,11 +41059,13 @@ class VersionInfo {
     isIsolatedForPullRequest;
     previousVersion;
     reason;
-    constructor(version, isIsolatedForPullRequest, previousVersion, reason) {
+    released;
+    constructor(version, isIsolatedForPullRequest, previousVersion, reason, released) {
         this.version = version;
         this.isIsolatedForPullRequest = isIsolatedForPullRequest;
         this.previousVersion = previousVersion;
         this.reason = reason;
+        this.released = released;
     }
     /**
      * Nothing should be released, for the given reason. The reason travels with the outcome rather than being
@@ -41052,6 +41074,9 @@ class VersionInfo {
      */
     static noReleaseBecause(reason) {
         return new VersionInfo(undefined, false, '', reason);
+    }
+    static alreadyReleased(released) {
+        return new VersionInfo(undefined, false, '', 'already-released', released);
     }
     /**
      * Something should be released, with the given version, bumped from `previousVersion` (empty when there is
@@ -41127,17 +41152,16 @@ class Versions {
         // second, higher one from the same commit - and, worse, publish artifacts for it before the post step
         // gets a chance to notice. Deciding it here rather than only when creating the release means
         // `should-publish` is false too, so the publishing jobs downstream skip along with it.
-        const alreadyReleased = pullRequest.merge_commit_sha
-            && await this._releases.existsForSha(pullRequest.merge_commit_sha);
-        if (alreadyReleased) {
-            this._logger.info(`A release already exists for commit '${pullRequest.merge_commit_sha}' - nothing will be released again.`);
-            return VersionInfo.noReleaseBecause('already-released');
+        const sha = pullRequest.merge_commit_sha;
+        if (sha && await this._releases.existsForSha(sha)) {
+            this._logger.info(`A release already exists for commit '${sha}' - nothing will be released again.`);
+            return await this.alreadyReleased(sha);
         }
         return await this.nextVersionFor(bump);
     }
     async nextVersionFor(bump, targetCommitish) {
         if (targetCommitish && await this._releases.existsForSha(targetCommitish)) {
-            return VersionInfo.noReleaseBecause('already-released');
+            return await this.alreadyReleased(targetCommitish);
         }
         const latest = await this._releases.getLatestReleaseVersion();
         // Capture the predecessor before bumping - `semver.inc` mutates in place, so after the bump `latest`
@@ -41146,6 +41170,16 @@ class Versions {
         const version = latest.inc(bump);
         this._logger.info(`New version is '${version.version}'`);
         return VersionInfo.releaseOf(version, false, previousVersion);
+    }
+    async alreadyReleased(sha) {
+        const released = await this._releases.releasedVersionFor(sha);
+        if (released) {
+            this._logger.info(`Publication can resume at ${released.version} (${released.tag}).`);
+        }
+        else {
+            this._logger.warn(`No single published release with a canonical stable version could be resolved for commit '${sha}' - released-version is empty.`);
+        }
+        return VersionInfo.alreadyReleased(released);
     }
     /**
      * An unmerged pull request only ever produces a prerelease artifact belonging to that pull request - from
@@ -41332,6 +41366,8 @@ const setOutputsFrom = (decision) => {
     setOutput('reason', decision.reason);
     if (decision.pullRequests)
         setOutput('pull-requests', decision.pullRequests.join(','));
+    setOutput('released-version', decision.releasedVersion ?? '');
+    setOutput('released-tag', decision.releasedTag ?? '');
 };
 
 ;// CONCATENATED MODULE: ./Source/summary.ts
@@ -41349,6 +41385,7 @@ const summaryRowsFor = (decision) => [
     ['Create release', yesNo(decision.shouldCreateRelease)],
     ['Version', orDash(decision.version)],
     ['Tag', orDash(decision.tag)],
+    ...(decision.releasedVersion ? [['Released version', `${decision.releasedVersion} (${decision.releasedTag})`]] : []),
     ['Previous version', orDash(decision.previousVersion)],
     ['Prerelease', yesNo(decision.isPrerelease)],
     ['Isolated for pull request', yesNo(decision.isIsolatedForPullRequest)],
