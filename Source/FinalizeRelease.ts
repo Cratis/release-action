@@ -10,7 +10,7 @@ import { ReleaseOutcome } from './ReleaseOutcome';
 export class FinalizeRelease {
 
     constructor(
-        readonly _releases: IReleases,
+        readonly _releasesFor: (tagPrefix: string) => IReleases,
         readonly _issues: IIssues,
         readonly _context: IActionContext,
         readonly _logger: ILogger,
@@ -23,8 +23,12 @@ export class FinalizeRelease {
         const pullRequests = decision.pullRequests?.map(number => `#${number}`).join(', ');
         this._logger.info(`Finalizing ${decision.tag} at ${decision.targetCommitish}${pullRequests ? ` for pull requests ${pullRequests}` : ''}`);
 
+        // The payload is validated to hold tag = tagPrefix + version, so the prefix the decide job used is the
+        // part of the tag before the version. Finalize has no tag-prefix input of its own.
+        const tagPrefix = decision.tag.slice(0, decision.tag.length - decision.version.length);
+
         const outcome = await new HandleRelease(
-            this._releases,
+            this._releasesFor(tagPrefix),
             { record: () => { throw new Error('read-only'); }, read: () => decision },
             this._issues,
             this._context,

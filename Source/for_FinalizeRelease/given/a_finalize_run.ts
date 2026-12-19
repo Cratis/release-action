@@ -20,6 +20,11 @@ export const aFinalizeRun = (closeResolvedIssues = true) => {
     const releases = someReleases();
     const issues = someIssues();
     const context = anActionContext(undefined, 'b'.repeat(40));
-    const finalize = new FinalizeRelease(releases, issues, context, new RecordingLogger(), closeResolvedIssues);
-    return { releases, issues, finalize };
+    const tagPrefixes: string[] = [];
+    const releasesFor = (tagPrefix: string) => {
+        tagPrefixes.push(tagPrefix);
+        return releases;
+    };
+    const finalize = new FinalizeRelease(releasesFor, issues, context, new RecordingLogger(), closeResolvedIssues);
+    return { releases, issues, finalize, tagPrefixes };
 };

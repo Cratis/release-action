@@ -34,6 +34,22 @@ describe('when creating a release and deciding whether it becomes the latest rel
         (request.make_latest === expected).should.be.true;
     });
 
+    it('should compare tags with a custom prefix', async () => {
+        const fake = aFakeOctokit();
+        fake.setReleases([published('release-1.3.0')]);
+
+        await new Releases(fake.octokit, anActionContext(), new RecordingLogger(), 'release-').create({
+            tag: 'release-1.2.4',
+            name: 'Release release-1.2.4',
+            notes: 'The notes',
+            generateNotes: false,
+            isPrerelease: false,
+            targetCommitish: 'abcabcabcabcabcabcabcabcabcabcabcabcabca'
+        });
+
+        fake.createRelease.firstCall.args[0].make_latest.should.equal('false');
+    });
+
     it('should still create the release with GitHub\'s default when the published releases cannot be listed', async () => {
         const fake = aFakeOctokit();
         fake.listReleases.rejects(new Error('nope'));

@@ -15,7 +15,7 @@ const run = async (): Promise<void> => {
     const octokit = new Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
 
     const result = await new FinalizeRelease(
-        new Releases(octokit, context, logger),
+        tagPrefix => new Releases(octokit, context, logger, tagPrefix),
         new Issues(octokit, context, logger),
         context,
         logger,

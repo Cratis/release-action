@@ -40285,13 +40285,13 @@ class ReleaseDecisionPayload {
 
 /** Carries out the release decision handed over by an earlier job. */
 class FinalizeRelease {
-    _releases;
+    _releasesFor;
     _issues;
     _context;
     _logger;
     _closeResolvedIssues;
-    constructor(_releases, _issues, _context, _logger, _closeResolvedIssues) {
-        this._releases = _releases;
+    constructor(_releasesFor, _issues, _context, _logger, _closeResolvedIssues) {
+        this._releasesFor = _releasesFor;
         this._issues = _issues;
         this._context = _context;
         this._logger = _logger;
@@ -40302,7 +40302,10 @@ class FinalizeRelease {
         const decision = ReleaseDecisionPayload.decode(rawPayload, `${owner}/${repo}`);
         const pullRequests = decision.pullRequests?.map(number => `#${number}`).join(', ');
         this._logger.info(`Finalizing ${decision.tag} at ${decision.targetCommitish}${pullRequests ? ` for pull requests ${pullRequests}` : ''}`);
-        const outcome = await new HandleRelease(this._releases, { record: () => { throw new Error('read-only'); }, read: () => decision }, this._issues, this._context, this._logger, this._closeResolvedIssues).run();
+        // The payload is validated to hold tag = tagPrefix + version, so the prefix the decide job used is the
+        // part of the tag before the version. Finalize has no tag-prefix input of its own.
+        const tagPrefix = decision.tag.slice(0, decision.tag.length - decision.version.length);
+        const outcome = await new HandleRelease(this._releasesFor(tagPrefix), { record: () => { throw new Error('read-only'); }, read: () => decision }, this._issues, this._context, this._logger, this._closeResolvedIssues).run();
         return { version: decision.version, tag: decision.tag, outcome };
     }
 }
@@ -40875,7 +40878,7 @@ const run = async () => {
     // GITHUB_API_URL is always set by the runner (to https://api.github.com on github.com, or the enterprise
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new dist_src_Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
-    const result = await new FinalizeRelease(new Releases(octokit, github_context, logger), new Issues(octokit, github_context, logger), github_context, logger, inputs.closeResolvedIssues).run(getInput('release-decision'));
+    const result = await new FinalizeRelease(tagPrefix => new Releases(octokit, github_context, logger, tagPrefix), new Issues(octokit, github_context, logger), github_context, logger, inputs.closeResolvedIssues).run(getInput('release-decision'));
     setFinalizeOutputsFrom(result);
 };
 run().catch(ex => setFailed(ex instanceof Error ? ex : String(ex)));
