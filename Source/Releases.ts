@@ -231,6 +231,7 @@ export class Releases implements IReleases {
 
     async create(release: Release): Promise<void> {
         const { owner, repo } = this._context.repo;
+        const makeLatest = await this.makeLatestFor(release);
 
         try {
             await this._octokit.repos.createRelease({
@@ -241,13 +242,37 @@ export class Releases implements IReleases {
                 body: release.notes,
                 generate_release_notes: release.generateNotes,
                 prerelease: release.isPrerelease,
-                target_commitish: release.targetCommitish
+                target_commitish: release.targetCommitish,
+                ...(makeLatest ? { make_latest: makeLatest } : {})
             });
         } catch (ex) {
             const status = (ex as { status?: number }).status;
             if (status === 403) await this.explainForbidden(release, ex);
             if (status !== 422) throw ex;
             await this.reconcileWithExisting(release, ex);
+        }
+    }
+
+    /**
+     * GitHub marks every newly published release as the latest by default, so a release cut after a higher
+     * version - a finalize re-run for an older decision, or a maintenance release - would take the latest
+     * marker from it. Such a release is created with `make_latest: false`; anything else keeps GitHub's default.
+     * A failed lookup keeps the default too: the marker is not worth failing a release over.
+     */
+    private async makeLatestFor(release: Release): Promise<'false' | undefined> {
+        if (release.isPrerelease) return undefined;
+        const version = semver.parse(this.stripTagPrefix(release.tag));
+        if (!version) return undefined;
+
+        try {
+            const highest = this.highest(this.releaseVersions(await this.getAll()));
+            if (!highest || !semver.gt(highest, version)) return undefined;
+            this._logger.warn(`Release ${highest.version} is newer than '${release.tag}' - creating '${release.tag}' without marking it as the latest release.`);
+            return 'false';
+        } catch (ex) {
+            this._logger.warn('Could not compare with the published releases - leaving the latest release marker to GitHub.');
+            this._logger.warn(ex);
+            return undefined;
         }
     }
 

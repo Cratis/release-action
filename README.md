@@ -569,7 +569,8 @@ Finalize is idempotent: the same tag at the same commit is a successful no-op, b
 fails with `VersionClaimedByAnotherCommit`. If a job fails, **re-run failed jobs** to reuse the same payload,
 particularly if images were already published. Re-running all jobs decides again; a finalized commit normally
 reports `already-released`. A version that was decided but never finalized can be decided again even if its
-images are already in a registry.
+images are already in a registry. A release created after a higher version was published, such as a late
+finalize re-run, is not marked as the repository's latest release.
 
 If a workflow change reaches the default branch between decide and finalize, GitHub can reject the tag with
 `WorkflowsDifferFromDefaultBranch`. Run the publish workflow via `workflow_dispatch` from the current default
