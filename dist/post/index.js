@@ -40079,7 +40079,9 @@ class HandleRelease {
             if (existingTarget !== targetCommitish) {
                 throw new VersionClaimedByAnotherCommit(tag, existingTarget, targetCommitish);
             }
+            // A re-run after closing issues failed must still close them; closing a closed issue is a no-op.
             this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
+            await this.closeResolvedIssues(tag, ReleaseNotes.withoutComments(decision.releaseNotes), decision.allowedIssueClosures);
             return 'already-released';
         }
         if (await this._releases.existsForSha(targetCommitish)) {
@@ -40340,6 +40342,16 @@ class Releases {
             const target = commit ?? existing.data.target_commitish;
             this._logger.info(`A release already exists for tag '${tag}', pointing at '${target}'.`);
             return target;
+        }
+        catch (ex) {
+            if (ex.status === 404)
+                return undefined;
+            throw ex;
+        }
+    }
+    async tagTargetOf(tag) {
+        try {
+            return await this.resolveReleaseTag(tag);
         }
         catch (ex) {
             if (ex.status === 404)

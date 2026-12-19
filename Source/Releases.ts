@@ -145,6 +145,15 @@ export class Releases implements IReleases {
         }
     }
 
+    async tagTargetOf(tag: string): Promise<string | undefined> {
+        try {
+            return await this.resolveReleaseTag(tag);
+        } catch (ex) {
+            if ((ex as { status?: number }).status === 404) return undefined;
+            throw ex;
+        }
+    }
+
     /**
      * The commit a release points at. This action always creates releases with a commit, but a release created by
      * hand records the branch it was cut from - `main` - and only its tag says which commit that was.

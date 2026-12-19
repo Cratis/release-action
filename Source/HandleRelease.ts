@@ -61,7 +61,9 @@ export class HandleRelease {
                 throw new VersionClaimedByAnotherCommit(tag, existingTarget, targetCommitish);
             }
 
+            // A re-run after closing issues failed must still close them; closing a closed issue is a no-op.
             this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
+            await this.closeResolvedIssues(tag, ReleaseNotes.withoutComments(decision.releaseNotes), decision.allowedIssueClosures);
             return 'already-released';
         }
 

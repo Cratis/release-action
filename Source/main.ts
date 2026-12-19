@@ -2,6 +2,7 @@ import { setFailed } from '@actions/core';
 import { context } from '@actions/github';
 import { Octokit } from '@octokit/rest';
 
+import { DeferredVersionCheck } from './DeferredVersionCheck';
 import { HandleVersion } from './HandleVersion';
 import { PendingPullRequests } from './PendingPullRequests';
 import { PullRequests } from './PullRequests';
@@ -30,7 +31,8 @@ const run = async (): Promise<void> => {
         logger,
         (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, context, logger) : undefined);
 
-    const decision = await handleVersion.run();
+    const decided = await handleVersion.run();
+    const decision = deferRelease ? await new DeferredVersionCheck(releases, logger).check(decided) : decided;
     const releaseDecision = deferRelease
         ? ReleaseDecisionPayload.encode(decision, { repository: `${context.repo.owner}/${context.repo.repo}`, tagPrefix: inputs.tagPrefix })
         : undefined;
