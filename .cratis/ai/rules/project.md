@@ -1,3 +1,5 @@
+First, read the shared rules at `.cratis/ai/rules/general.md` from the repository root.
+
 # release-action — project context
 
 The Cratis reusable GitHub release action (TypeScript) used by the shared
