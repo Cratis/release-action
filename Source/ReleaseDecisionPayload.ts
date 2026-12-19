@@ -7,6 +7,7 @@ import { NotReleasedReason } from './ReleaseReason';
 
 const schemaVersion = 1;
 const encodedSizeLimit = 100_000;
+const validTagPrefix = /^[A-Za-z0-9._/-]*$/;
 
 const isIssueOrPullRequestList = (value: unknown): value is number[] =>
     Array.isArray(value) && value.every(number => Number.isSafeInteger(number) && number > 0);
@@ -15,6 +16,10 @@ const isIssueOrPullRequestList = (value: unknown): value is number[] =>
 export class ReleaseDecisionPayload {
 
     static encode(decision: ReleaseDecision, { repository, tagPrefix }: { repository: string; tagPrefix: string }): string {
+        // Finalize refuses such a prefix; refusing it here fails the decide job before anything is published.
+        if (decision.shouldCreateRelease && !validTagPrefix.test(tagPrefix)) {
+            throw new Error(`The tag-prefix '${tagPrefix}' cannot be used with defer-release: only letters, digits, '.', '_', '/' and '-' are allowed.`);
+        }
         const payload = {
             schema: schemaVersion,
             repository,
@@ -74,7 +79,7 @@ export class ReleaseDecisionPayload {
         if (typeof version !== 'string' || semver.valid(version) !== version) {
             throw new InvalidReleaseDecisionPayload('version must be canonical semver');
         }
-        if (typeof tagPrefix !== 'string' || !/^[A-Za-z0-9._/-]*$/.test(tagPrefix)) {
+        if (typeof tagPrefix !== 'string' || !validTagPrefix.test(tagPrefix)) {
             throw new InvalidReleaseDecisionPayload('invalid tagPrefix');
         }
         if (tag !== tagPrefix + version) throw new InvalidReleaseDecisionPayload('tag must equal tagPrefix + version');

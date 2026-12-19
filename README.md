@@ -563,7 +563,9 @@ Finalize fails without creating anything if the payload is missing, malformed, f
 unsupported schema. A release decision is also rejected if the version is not canonical, the tag is not the
 prefix plus version, or the target is not a full commit SHA. A pending release-window batch, a pull-request
 prerelease (including isolated-for-pull-request), or an already-released decision produces `not-requested` if
-passed to finalize. An explicit prerelease version can still request a GitHub release.
+passed to finalize. An explicit prerelease version can still request a GitHub release. With `defer-release`, a
+`tag-prefix` may only hold letters, digits, `.`, `_`, `/` and `-`; the main step fails on any other prefix
+before anything is published.
 
 Finalize is idempotent: the same tag at the same commit is a successful no-op, but the tag at another commit
 fails with `VersionClaimedByAnotherCommit`. If a job fails, **re-run failed jobs** to reuse the same payload,
