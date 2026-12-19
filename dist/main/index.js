@@ -34707,7 +34707,7 @@ function getBooleanInput(name, options) {
  * @param     value    value to store. Non-string values will be converted to a string via JSON.stringify
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function setOutput(name, value) {
+function core_setOutput(name, value) {
     const filePath = process.env['GITHUB_OUTPUT'] || '';
     if (filePath) {
         return file_command_issueFileCommand('OUTPUT', file_command_prepareKeyValueMessage(name, value));
@@ -40698,6 +40698,123 @@ class PullRequests {
     }
 }
 
+// EXTERNAL MODULE: external "node:zlib"
+var external_node_zlib_ = __nccwpck_require__(8522);
+;// CONCATENATED MODULE: ./Source/InvalidReleaseDecisionPayload.ts
+/** The error raised when finalize cannot use the release decision it received. */
+class InvalidReleaseDecisionPayload extends Error {
+    constructor(check) {
+        super(`Invalid release-decision: ${check}. Nothing was released.`);
+        this.name = 'InvalidReleaseDecisionPayload';
+    }
+}
+
+;// CONCATENATED MODULE: ./Source/ReleaseDecisionPayload.ts
+
+
+
+
+const schemaVersion = 1;
+const encodedSizeLimit = 100_000;
+const isIssueOrPullRequestList = (value) => Array.isArray(value) && value.every(number => Number.isSafeInteger(number) && number > 0);
+/** The versioned hand-off between the main action and the finalize action. */
+class ReleaseDecisionPayload {
+    static encode(decision, { repository, tagPrefix }) {
+        const payload = {
+            schema: schemaVersion,
+            repository,
+            createRelease: decision.shouldCreateRelease,
+            reason: decision.reason,
+            version: decision.version,
+            tag: decision.tag,
+            tagPrefix,
+            prerelease: decision.isPrerelease,
+            targetCommitish: decision.targetCommitish,
+            releaseNotes: decision.releaseNotes,
+            allowedIssueClosures: decision.allowedIssueClosures ?? [],
+            pullRequests: decision.pullRequests
+        };
+        const encoded = (0,external_node_zlib_.gzipSync)(Buffer.from(JSON.stringify(payload), 'utf8')).toString('base64');
+        if (encoded.length > encodedSizeLimit) {
+            throw new Error(`The release-decision is ${encoded.length} characters; the limit is ${encodedSizeLimit}.`);
+        }
+        return encoded;
+    }
+    static decode(raw, repository) {
+        const payload = this.readPayload(raw);
+        if (payload.schema !== schemaVersion) {
+            const schema = typeof payload.schema === 'object' && payload.schema !== null ? 'object' : String(payload.schema);
+            throw new InvalidReleaseDecisionPayload(`unsupported schema '${schema}'; this finalize action reads schema 1 - use the same release-action ref for decide and finalize`);
+        }
+        if (typeof payload.repository !== 'string' || payload.repository.toLowerCase() !== repository.toLowerCase()) {
+            throw new InvalidReleaseDecisionPayload('repository mismatch');
+        }
+        if (typeof payload.createRelease !== 'boolean')
+            throw new InvalidReleaseDecisionPayload('createRelease must be a boolean');
+        if (!payload.createRelease) {
+            return nothingToRelease(typeof payload.reason === 'string' ? payload.reason : 'error');
+        }
+        return this.releaseFrom(payload);
+    }
+    static readPayload(raw) {
+        if (raw.trim() === '')
+            throw new InvalidReleaseDecisionPayload('missing');
+        let payload;
+        try {
+            const json = (0,external_node_zlib_.gunzipSync)(Buffer.from(raw, 'base64'), { maxOutputLength: 1_048_576 });
+            payload = JSON.parse(json.toString('utf8'));
+        }
+        catch {
+            throw new InvalidReleaseDecisionPayload('not a release decision payload');
+        }
+        if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+            throw new InvalidReleaseDecisionPayload('not a release decision payload');
+        }
+        return payload;
+    }
+    static releaseFrom(payload) {
+        const { reason, version, tag, tagPrefix, prerelease, targetCommitish, releaseNotes, allowedIssueClosures, pullRequests } = payload;
+        if (reason !== 'release' && reason !== 'prerelease')
+            throw new InvalidReleaseDecisionPayload('reason must be release or prerelease');
+        if (typeof version !== 'string' || semver_default().valid(version) !== version) {
+            throw new InvalidReleaseDecisionPayload('version must be canonical semver');
+        }
+        if (typeof tagPrefix !== 'string' || !/^[A-Za-z0-9._/-]*$/.test(tagPrefix)) {
+            throw new InvalidReleaseDecisionPayload('invalid tagPrefix');
+        }
+        if (tag !== tagPrefix + version)
+            throw new InvalidReleaseDecisionPayload('tag must equal tagPrefix + version');
+        if (prerelease !== (semver_default().prerelease(version) !== null)) {
+            throw new InvalidReleaseDecisionPayload('prerelease does not match the version');
+        }
+        if (typeof targetCommitish !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(targetCommitish)) {
+            throw new InvalidReleaseDecisionPayload('targetCommitish must be a full lowercase commit SHA');
+        }
+        if (typeof releaseNotes !== 'string')
+            throw new InvalidReleaseDecisionPayload('releaseNotes must be a string');
+        if (!isIssueOrPullRequestList(allowedIssueClosures)) {
+            throw new InvalidReleaseDecisionPayload('allowedIssueClosures must be an array of positive safe integers');
+        }
+        if (pullRequests !== undefined && !isIssueOrPullRequestList(pullRequests)) {
+            throw new InvalidReleaseDecisionPayload('pullRequests must be an array of positive safe integers');
+        }
+        return {
+            shouldPublish: true,
+            shouldCreateRelease: true,
+            version,
+            tag,
+            isPrerelease: prerelease,
+            isIsolatedForPullRequest: false,
+            targetCommitish,
+            releaseNotes,
+            allowedIssueClosures,
+            ...(pullRequests === undefined ? {} : { pullRequests }),
+            previousVersion: '',
+            reason
+        };
+    }
+}
+
 ;// CONCATENATED MODULE: ./Source/ReleaseDecisions.ts
 
 /**
@@ -41406,6 +41523,14 @@ const inputs = {
         // Absent means on. The references are already in the notes and already mean "this release delivers
         // that issue", so the useful default is to act on them; a repository that does not want it says so.
         return getInput('close-resolved-issues').trim().toLowerCase() !== 'false';
+    },
+    get deferRelease() {
+        const value = getInput('defer-release').trim().toLowerCase();
+        if (value === '' || value === 'false')
+            return false;
+        if (value === 'true')
+            return true;
+        throw new Error("defer-release must be 'true' or 'false'.");
     }
 };
 
@@ -41444,18 +41569,26 @@ const logger = {
 /**
  * Sets the outputs of the action from the decision the main step arrived at.
  */
-const setOutputsFrom = (decision) => {
-    setOutput('version', decision.version);
-    setOutput('tag', decision.tag);
-    setOutput('should-publish', decision.shouldPublish);
-    setOutput('prerelease', decision.isPrerelease);
-    setOutput('isolated-for-pull-request', decision.isIsolatedForPullRequest);
-    setOutput('previous-version', decision.previousVersion);
-    setOutput('reason', decision.reason);
+const setOutputsFrom = (decision, releaseDecision) => {
+    core_setOutput('version', decision.version);
+    core_setOutput('tag', decision.tag);
+    core_setOutput('should-publish', decision.shouldPublish);
+    core_setOutput('prerelease', decision.isPrerelease);
+    core_setOutput('isolated-for-pull-request', decision.isIsolatedForPullRequest);
+    core_setOutput('previous-version', decision.previousVersion);
+    core_setOutput('reason', decision.reason);
     if (decision.pullRequests)
-        setOutput('pull-requests', decision.pullRequests.join(','));
-    setOutput('released-version', decision.releasedVersion ?? '');
-    setOutput('released-tag', decision.releasedTag ?? '');
+        core_setOutput('pull-requests', decision.pullRequests.join(','));
+    core_setOutput('released-version', decision.releasedVersion ?? '');
+    core_setOutput('released-tag', decision.releasedTag ?? '');
+    if (releaseDecision !== undefined)
+        core_setOutput('release-decision', releaseDecision);
+};
+/** Sets the outputs of the finalize action. */
+const setFinalizeOutputsFrom = (result) => {
+    setOutput('version', result.version);
+    setOutput('tag', result.tag);
+    setOutput('outcome', result.outcome);
 };
 
 ;// CONCATENATED MODULE: ./Source/summary.ts
@@ -41513,14 +41646,19 @@ const writeSummary = async (decision, logger) => {
 
 
 
+
 const run = async () => {
+    const deferRelease = inputs.deferRelease;
     // GITHUB_API_URL is always set by the runner (to https://api.github.com on github.com, or the enterprise
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new dist_src_Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
     const releases = new Releases(octokit, github_context, logger, inputs.tagPrefix);
     const handleVersion = new HandleVersion(new PullRequests(octokit, github_context, logger), new Versions(releases, logger, inputs), new ReleaseDecisions(), inputs, github_context, logger, (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, github_context, logger) : undefined);
     const decision = await handleVersion.run();
-    setOutputsFrom(decision);
+    const releaseDecision = deferRelease
+        ? ReleaseDecisionPayload.encode(decision, { repository: `${github_context.repo.owner}/${github_context.repo.repo}`, tagPrefix: inputs.tagPrefix })
+        : undefined;
+    setOutputsFrom(decision, releaseDecision);
     if (decision.failureMessage)
         setFailed(decision.failureMessage);
     await writeSummary(decision, logger);

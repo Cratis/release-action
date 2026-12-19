@@ -43,4 +43,8 @@ describe('when setting the outputs', () => {
         written.should.contain('reason');
         written.should.contain('release');
     });
+
+    it('should not write a release decision without a payload', () => {
+        written.should.not.contain('release-decision');
+    });
 });

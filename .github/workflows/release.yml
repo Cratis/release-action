@@ -69,7 +69,7 @@ jobs:
           export GIT_INDEX_FILE="${RUNNER_TEMP}/lean-index"
           rm -f "$GIT_INDEX_FILE"
           git read-tree --empty
-          git add -- action.yml dist LICENSE README.md
+          git add -- action.yml finalize dist LICENSE README.md
           tree="$(git write-tree)"
           commit="$(git commit-tree "$tree" -p "$GITHUB_SHA" -m "Release ${TAG}")"
 

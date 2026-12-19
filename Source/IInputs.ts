@@ -16,4 +16,7 @@ export interface IInputs extends IReleaseOptions {
      * Whether to close the issues the release notes name as resolved.
      */
     readonly closeResolvedIssues: boolean;
+
+    /** Whether release creation is left to a separate finalize step. */
+    readonly deferRelease?: boolean;
 }

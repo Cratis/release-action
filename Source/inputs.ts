@@ -57,5 +57,12 @@ export const inputs: IInputs = {
         // Absent means on. The references are already in the notes and already mean "this release delivers
         // that issue", so the useful default is to act on them; a repository that does not want it says so.
         return getInput('close-resolved-issues').trim().toLowerCase() !== 'false';
+    },
+
+    get deferRelease() {
+        const value = getInput('defer-release').trim().toLowerCase();
+        if (value === '' || value === 'false') return false;
+        if (value === 'true') return true;
+        throw new Error("defer-release must be 'true' or 'false'.");
     }
 };

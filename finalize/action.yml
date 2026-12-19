@@ -1,0 +1,27 @@
+name: "Release - finalize"
+description: "Creates the GitHub release from a deferred release decision without recalculating the version."
+
+inputs:
+  release-decision:
+    description: "The `release-decision` output of the release action run with `defer-release: 'true'`."
+    required: true
+  github-token:
+    description: "Token used for the GitHub API calls. Needs contents: write; issues: write to close resolved issues."
+    required: false
+    default: ${{ github.token }}
+  close-resolved-issues:
+    description: "Whether to close resolved issues authorized by the release decision."
+    required: false
+    default: "true"
+
+outputs:
+  version:
+    description: "The decided version, or empty when the decision creates no release."
+  tag:
+    description: "The decided tag, or empty when the decision creates no release."
+  outcome:
+    description: "'created', 'already-released' (a release for the decided tag already points at the decided commit), 'commit-already-released' (another release already points at the commit; the decided tag was not created), or 'not-requested' (the decision creates no release, e.g. prerelease, already-released, batched)."
+
+runs:
+  using: "node24"
+  main: "../dist/finalize/index.js"

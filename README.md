@@ -100,6 +100,8 @@ Release creation is idempotent: an existing release for the same tag and commit,
 left alone. A release for the same tag that points at a **different** commit fails the post stage - see
 [Concurrent runs](#concurrent-runs).
 
+To create the release later in a separate job, see [Deferred release (opt-in)](#deferred-release-opt-in).
+
 ## Usage
 
 Below is an example of use with a .NET pipeline:
@@ -344,6 +346,7 @@ so the notes, and the issues they close, come only from that input.
 | patch-labels | Comma-separated label names that mean a patch version bump. | `patch` | - |
 | no-release-labels | Comma-separated label names that mean a merged pull request deliberately publishes nothing. | `no-release` | - |
 | close-resolved-issues | Whether to close the verified issues the release notes name as resolved. Needs `issues: write` and, for pull request notes, `pull-requests: read`. | `true` | - |
+| defer-release | When `true`, the post step creates nothing and the main step supplies a decision for the finalize action. | `false` | - |
 
 ## Outputs
 
@@ -358,6 +361,7 @@ so the notes, and the issues they close, come only from that input.
 | reason | Why the action decided what it decided - see [Acting on the reason](#acting-on-the-reason) |
 | released-version | The existing published release's unprefixed version on `already-released` (e.g. `1.2.4`), when a single release with a canonical stable version can be resolved. Empty otherwise. |
 | released-tag | The existing published release's tag on `already-released` (e.g. `v1.2.4`), when `released-version` is set. Empty otherwise. |
+| release-decision | Opaque, versioned payload for `Cratis/release-action/finalize`. Pass it unchanged. Empty unless `defer-release` is `true`. |
 
 ## Acting on the reason
 
@@ -458,6 +462,119 @@ that `need` the release job, or serialize the release workflow with a concurrenc
 per-pull-request (for example `group: release-${{ github.repository }}` with `cancel-in-progress: false`), so a
 losing run cannot publish before it learns it lost.
 
+## Deferred release (opt-in)
+
+Set `defer-release: 'true'` to decide the version before verification and image publication but create the
+GitHub release only afterward. The decide job works out the version once; `Cratis/release-action/finalize@v1`
+uses that decision as-is. Use the **same action ref** for both actions.
+
+The deferred post step creates nothing. The decide job only needs `contents: read` and `pull-requests: read`.
+Finalize needs `contents: write` and, when closing resolved issues, `issues: write`.
+
+**Serialize the entire workflow** in one repository-wide concurrency group that does not cancel an in-flight
+run (`queue: max` or `cancel-in-progress: false`). Otherwise two runs can decide the same version and the
+losing run can publish images before finalize detects the race.
+
+```yaml
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: read }
+    outputs:
+      should-publish: ${{ steps.release.outputs.should-publish }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      reason: ${{ steps.release.outputs.reason }}
+      release-decision: ${{ steps.release.outputs.release-decision }}
+    steps:
+      - id: release
+        uses: cratis/release-action@v1
+        with:
+          defer-release: 'true'
+      - if: contains(fromJSON('["no-label","error"]'), steps.release.outputs.reason)
+        run: exit 1
+
+  verify:
+    needs: decide
+    if: needs.decide.outputs.should-publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Replace with your verification steps for this commit.
+      - run: echo "Verify the release candidate"
+
+  publish-images:
+    needs: [decide, verify]
+    if: needs.decide.outputs.should-publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.decide.outputs.version }}
+    steps:
+      # Replace with your publisher and grant only the permissions it needs.
+      - run: echo "Publish images for $VERSION"
+
+  finalize:
+    needs: [decide, verify, publish-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write, issues: write }
+    steps:
+      - uses: cratis/release-action/finalize@v1
+        with:
+          release-decision: ${{ needs.decide.outputs.release-decision }}
+
+  deploy:
+    needs: [decide, finalize]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.decide.outputs.version }}
+    steps:
+      # Replace with your deployment and grant only the permissions it needs.
+      - run: echo "Deploy images for $VERSION"
+```
+
+### Finalize inputs
+
+| Input | Description | Default |
+| ----- | ----------- | ------- |
+| release-decision | Required. Pass the output from the decide job unchanged. | - |
+| github-token | Token with `contents: write` and, if closing resolved issues, `issues: write`. | Workflow `GITHUB_TOKEN` |
+| close-resolved-issues | Whether to close resolved issues authorized by the decide job. | `true` |
+
+### Finalize outputs
+
+| Output | Description |
+| ------ | ----------- |
+| version | Decided version, or empty if no release was requested. |
+| tag | Decided tag, or empty if no release was requested. |
+| outcome | `created`, `already-released` (the tag already releases the decided commit), `commit-already-released` (another release covers the commit; the decided tag was not created), or `not-requested`. |
+
+The payload is opaque (base64-encoded gzip; inspect it with `base64 -d | gunzip`) and capped at 100,000 characters.
+Finalize fails without creating anything if the payload is missing, malformed, from another repository, or of an
+unsupported schema. A release decision is also rejected if the version is not canonical, the tag is not the
+prefix plus version, or the target is not a full commit SHA. A pending release-window batch, a pull-request
+prerelease (including isolated-for-pull-request), or an already-released decision produces `not-requested` if
+passed to finalize. An explicit prerelease version can still request a GitHub release.
+
+Finalize is idempotent: the same tag at the same commit is a successful no-op, but the tag at another commit
+fails with `VersionClaimedByAnotherCommit`. If a job fails, **re-run failed jobs** to reuse the same payload,
+particularly if images were already published. Re-running all jobs decides again; a finalized commit normally
+reports `already-released`. A version that was decided but never finalized can be decided again even if its
+images are already in a registry.
+
+If a workflow change reaches the default branch between decide and finalize, GitHub can reject the tag with
+`WorkflowsDifferFromDefaultBranch`. Run the publish workflow via `workflow_dispatch` from the current default
+branch instead of retrying finalize with the old payload.
+
 ## Developing
 
 The action runs from the bundle committed to `dist/`, so the bundle has to be rebuilt and committed whenever
@@ -479,9 +596,9 @@ version, creates the `vX.Y.Z` GitHub release, and moves the floating `vX` and `v
 consumers tracking `@v1` pick it up. A merge without one of those labels releases nothing.
 
 The release tags point at a **lean commit** whose tree is only what is needed to run the action -
-`action.yml`, the `dist/` bundle, `LICENSE` and `README.md`. The source, specs and tooling (about 4 MB,
-including the Yarn release) are not shipped to consumers, so a `uses:` checkout is roughly 2.7 MB instead of
-6.6 MB. The lean commit is parented to the merge commit, so its provenance is intact.
+`action.yml`, `finalize/`, the `dist/` bundles, `LICENSE` and `README.md`. The source, specs and tooling
+(about 4 MB, including the Yarn release) are not shipped to consumers. The lean commit is parented to the
+merge commit, so its provenance is intact.
 
 The first release bootstraps automatically from the highest existing version tag (a floating `v1`, say), so
 versioning stays continuous rather than restarting from `0.0.0`. There is nothing to run by hand - no tags to

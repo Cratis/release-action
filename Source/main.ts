@@ -5,6 +5,7 @@ import { Octokit } from '@octokit/rest';
 import { HandleVersion } from './HandleVersion';
 import { PendingPullRequests } from './PendingPullRequests';
 import { PullRequests } from './PullRequests';
+import { ReleaseDecisionPayload } from './ReleaseDecisionPayload';
 import { ReleaseDecisions } from './ReleaseDecisions';
 import { Releases } from './Releases';
 import { Versions } from './Versions';
@@ -14,6 +15,7 @@ import { setOutputsFrom } from './outputs';
 import { writeSummary } from './summary';
 
 const run = async (): Promise<void> => {
+    const deferRelease = inputs.deferRelease;
     // GITHUB_API_URL is always set by the runner (to https://api.github.com on github.com, or the enterprise
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
@@ -29,7 +31,10 @@ const run = async (): Promise<void> => {
         (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, context, logger) : undefined);
 
     const decision = await handleVersion.run();
-    setOutputsFrom(decision);
+    const releaseDecision = deferRelease
+        ? ReleaseDecisionPayload.encode(decision, { repository: `${context.repo.owner}/${context.repo.repo}`, tagPrefix: inputs.tagPrefix })
+        : undefined;
+    setOutputsFrom(decision, releaseDecision);
     if (decision.failureMessage) setFailed(decision.failureMessage);
     await writeSummary(decision, logger);
 };
