@@ -121,7 +121,7 @@ export class HandleRelease {
             return;
         }
 
-        const named = new Set(ResolvedIssues.in(published));
+        const named = new Set(ResolvedIssues.in(ReleaseNotes.withoutComments(published)));
         const unnamed = decided.filter(issue => !named.has(issue));
         if (unnamed.length > 0) {
             this._logger.warn(`Leaving ${unnamed.map(issue => `#${issue}`).join(', ')} open: the published release '${tag}' does not name them as resolved.`);

@@ -102,16 +102,14 @@ export class Releases implements IReleases {
         if (cached) return cached;
         const lookup = this.lookupTagCommit(tag);
         this._tagCommits.set(tag, lookup);
-
-        // A failed lookup is not remembered, so a later check asks again rather than repeating a stale failure.
-        lookup.catch(() => {
-            if (this._tagCommits.get(tag) === lookup) this._tagCommits.delete(tag);
-        });
         return lookup;
     }
 
     private async lookupTagCommit(tag: string): Promise<string> {
-        const { sha, type } = await this.peelTag(tag);
+        return this.commitFrom(tag, await this.peelTag(tag));
+    }
+
+    private commitFrom(tag: string, { sha, type }: { sha: string, type: string }): string {
         if (!commitSha.test(sha)) throw new Error(unresolvedTagMessage(tag));
         if (type === 'blob' || type === 'tree') throw new NonCommitReleaseTag(tag, type);
         if (type !== 'commit') throw new Error(unresolvedTagMessage(tag));
@@ -119,14 +117,21 @@ export class Releases implements IReleases {
     }
 
     private async peelTag(tag: string) {
-        const { owner, repo } = this._context.repo;
-        const ref = await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` }).catch((cause: unknown) => {
+        const ref = await this.getTagRef(tag).catch((cause: unknown) => {
             // A missing ref retires the tag for duplicate checks; a missing annotated object does not.
             if ((cause as { status?: number })?.status === 404) this._missingTagRefs.add(tag);
             throw cause;
         });
-        this._missingTagRefs.delete(tag);
-        let object = ref.data.object;
+        return this.peel(ref.data.object);
+    }
+
+    private getTagRef(tag: string) {
+        const { owner, repo } = this._context.repo;
+        return this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` });
+    }
+
+    private async peel(object: { sha: string, type: string }) {
+        const { owner, repo } = this._context.repo;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
         }
@@ -151,14 +156,20 @@ export class Releases implements IReleases {
         }
     }
 
+    /**
+     * Looked up fresh and kept apart from the shared tag cache: whether a version is free must rest on this
+     * lookup alone. Only this lookup's tag ref being missing means the tag is free; a missing annotated tag
+     * object, or any other failure, is a tag that cannot be ruled out.
+     */
     async tagTargetOf(tag: string): Promise<string | undefined> {
+        let ref: Awaited<ReturnType<Releases['getTagRef']>>;
         try {
-            return await this.resolveReleaseTag(tag);
+            ref = await this.getTagRef(tag);
         } catch (ex) {
-            // Only a missing tag ref means the tag is free; a missing annotated tag object is a broken tag.
-            if (this._missingTagRefs.has(tag)) return undefined;
+            if ((ex as { status?: number })?.status === 404) return undefined;
             throw ex;
         }
+        return this.commitFrom(tag, await this.peel(ref.data.object));
     }
 
     async notesOf(tag: string): Promise<string | undefined> {

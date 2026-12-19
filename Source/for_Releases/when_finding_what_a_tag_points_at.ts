@@ -45,3 +45,14 @@ describe('when finding what a tag points at after an earlier lookup failed', () 
         String(await releases.tagTargetOf('v1.2.4')).should.equal(sha);
     });
 });
+
+// An earlier missing ref says nothing about a later lookup that failed for another reason.
+describe('when finding what a tag points at fails after an earlier lookup found it missing', () => {
+    it('should propagate the later failure', async () => {
+        const error = { status: 500 };
+        fake.getRef.onFirstCall().rejects({ status: 404 });
+        fake.getRef.onSecondCall().callsFake(() => Promise.reject(error));
+        ((await releases.tagTargetOf('v1.2.4')) === undefined).should.be.true;
+        (await failure() === error).should.be.true;
+    });
+});

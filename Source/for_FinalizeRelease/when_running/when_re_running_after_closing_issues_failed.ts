@@ -14,6 +14,7 @@ describe.each([
     ['closing turned on', true, publishedNotes, [12]],
     ['closing turned off', false, publishedNotes, []],
     ['a published release that names none of them', true, '- Something else (#99)\n', []],
+    ['a published release that names them only in a hidden comment', true, '<!-- - Fixed startup (#12) -->\n- Fixed shutdown (#13)\n', []],
     ['a published release that is gone', true, undefined, []],
     ['published release notes that cannot be read', true, unreadable, []]
 ] as const)('when re-running finalize after closing issues failed with %s', (_, closeResolvedIssues, published, closed) => {
