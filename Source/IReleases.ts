@@ -24,6 +24,17 @@ export interface IReleases {
     targetOf(tag: string): Promise<string | undefined>;
 
     /**
+     * The commit a tag points at, whether or not a release was made from it, or undefined when the tag does
+     * not exist.
+     */
+    tagTargetOf(tag: string): Promise<string | undefined>;
+
+    /**
+     * The published notes of the release for a tag, or undefined when there is no release for the tag.
+     */
+    notesOf(tag: string): Promise<string | undefined>;
+
+    /**
      * Whether a release already points at a commit.
      */
     existsForSha(sha: string): Promise<boolean>;

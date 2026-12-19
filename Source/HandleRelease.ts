@@ -62,6 +62,7 @@ export class HandleRelease {
             }
 
             this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
+            await this.closeIssuesResolvedByExistingRelease(tag, decision);
             return 'already-released';
         }
 
@@ -89,8 +90,44 @@ export class HandleRelease {
 
         this._logger.info('GitHub release created.');
 
-        await this.closeResolvedIssues(tag, notes, decision.allowedIssueClosures);
+        await this.closeResolvedIssues(tag, ResolvedIssues.in(notes), decision.allowedIssueClosures);
         return 'created';
+    }
+
+    /**
+     * A re-run after closing issues failed must still close them; closing a closed issue is a no-op. Only issues
+     * the published release also names are closed, so a re-run with different notes cannot close an issue the
+     * release never mentioned.
+     */
+    private async closeIssuesResolvedByExistingRelease(tag: string, decision: ReleaseDecision): Promise<void> {
+        if (!this._closeResolvedIssues) {
+            return;
+        }
+
+        const decided = ResolvedIssues.in(ReleaseNotes.withoutComments(decision.releaseNotes));
+        if (decided.length === 0) {
+            return;
+        }
+
+        let published: string | undefined;
+        try {
+            published = await this._releases.notesOf(tag);
+        } catch (ex) {
+            this._logger.warn(ex);
+        }
+
+        if (published === undefined) {
+            this._logger.warn(`Could not read the notes of release '${tag}' - leaving its resolved issues as they are.`);
+            return;
+        }
+
+        const named = new Set(ResolvedIssues.in(ReleaseNotes.withoutComments(published)));
+        const unnamed = decided.filter(issue => !named.has(issue));
+        if (unnamed.length > 0) {
+            this._logger.warn(`Leaving ${unnamed.map(issue => `#${issue}`).join(', ')} open: the published release '${tag}' does not name them as resolved.`);
+        }
+
+        await this.closeResolvedIssues(tag, decided.filter(issue => named.has(issue)), decision.allowedIssueClosures);
     }
 
     /**
@@ -103,12 +140,11 @@ export class HandleRelease {
      * Read from the published notes, so an issue named only inside a comment the release does not show is not
      * closed by it. The main step must also have authorized the closure.
      */
-    private async closeResolvedIssues(tag: string, notes: string, allowedIssueClosures: number[] = []): Promise<void> {
+    private async closeResolvedIssues(tag: string, resolved: number[], allowedIssueClosures: number[] = []): Promise<void> {
         if (!this._closeResolvedIssues) {
             return;
         }
 
-        const resolved = ResolvedIssues.in(notes);
         if (resolved.length === 0) {
             return;
         }

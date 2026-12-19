@@ -471,11 +471,14 @@ uses that decision as-is. Use the **same action ref** for both actions.
 The deferred post step creates nothing. The decide job only needs `contents: read` and `pull-requests: read`.
 Finalize needs `contents: write` and, when closing resolved issues, `issues: write`.
 
-**Serialize the entire workflow** in one repository-wide concurrency group that does not cancel an in-flight
-run (`queue: max` or `cancel-in-progress: false`). Otherwise two runs can decide the same version and the
-losing run can publish images before finalize detects the race.
+**Required: serialize the entire workflow** in one repository-wide concurrency group that does not cancel an
+in-flight run (`queue: max` or `cancel-in-progress: false`). The decide step fails, before anything is published,
+when the decided tag or its release already exists at another commit - for prereleases too. It cannot see another run that has
+decided the same version but not finalized yet, so without the group two runs can decide the same version and
+the losing run can publish images before finalize detects the race.
 
 ```yaml
+# Required - see above.
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
@@ -567,8 +570,9 @@ passed to finalize. An explicit prerelease version can still request a GitHub re
 `tag-prefix` may only hold letters, digits, `.`, `_`, `/` and `-`; the main step fails on any other prefix
 before anything is published.
 
-Finalize is idempotent: the same tag at the same commit is a successful no-op, but the tag at another commit
-fails with `VersionClaimedByAnotherCommit`. If a job fails, **re-run failed jobs** to reuse the same payload,
+Finalize is idempotent: the same tag at the same commit creates nothing, but still closes the resolved issues
+that the decision authorized, the published release names and are still open (so a re-run after a failed closing
+finishes the job without commenting twice); the tag at another commit fails with `VersionClaimedByAnotherCommit`. If a job fails, **re-run failed jobs** to reuse the same payload,
 particularly if images were already published. Re-running all jobs decides again; a finalized commit normally
 reports `already-released`. A version that was decided but never finalized can be decided again even if its
 images are already in a registry. A release created after a higher version was published, such as a late

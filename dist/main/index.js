@@ -39615,6 +39615,76 @@ const dist_src_Octokit = Octokit.plugin(requestLog, legacyRestEndpointMethods, p
 );
 
 
+;// CONCATENATED MODULE: ./Source/ReleaseDecision.ts
+/**
+ * The decision to release nothing at all. This is what every failure and every "not a release" path resolves
+ * to, so that the action always fails closed - carrying the reason it got there.
+ */
+const nothingToRelease = (reason) => ({
+    shouldPublish: false,
+    shouldCreateRelease: false,
+    version: '',
+    tag: '',
+    isPrerelease: false,
+    isIsolatedForPullRequest: false,
+    releaseNotes: '',
+    previousVersion: '',
+    targetCommitish: '',
+    reason
+});
+
+;// CONCATENATED MODULE: ./Source/DeferredVersionCheck.ts
+
+/**
+ * Checks, before a deferred decision lets anything be published, that the decided version is not already taken by
+ * another commit.
+ *
+ * With a deferred release, artifacts are published long before finalize creates the release, so finalize is too
+ * late to notice that the tag belongs to another commit: by then an image may already carry the version. A tag or
+ * release for the decided tag at the decided commit is a re-run and passes. Two runs that both decide before
+ * either finalizes are not caught here - only a workflow-wide concurrency group prevents that.
+ *
+ * Only the checked decision is recorded for later steps of the job, so none of them can act on one it rejected.
+ */
+class DeferredVersionCheck {
+    _releases;
+    _decisions;
+    _logger;
+    constructor(_releases, _decisions, _logger) {
+        this._releases = _releases;
+        this._decisions = _decisions;
+        this._logger = _logger;
+    }
+    async check(decision) {
+        const checked = await this.checked(decision);
+        this._decisions.record(checked);
+        return checked;
+    }
+    async checked(decision) {
+        if (!decision.shouldPublish || !decision.tag)
+            return decision;
+        let claims;
+        try {
+            // Looked up independently: a release recording one commit must not hide a tag moved to another.
+            claims = [await this._releases.targetOf(decision.tag), await this._releases.tagTargetOf(decision.tag)];
+        }
+        catch (ex) {
+            this._logger.error(ex);
+            return this.failed(`Could not check whether '${decision.tag}' is already taken by another commit - nothing will be published.`);
+        }
+        const claimedBy = claims.find(claim => claim !== undefined && claim.toLowerCase() !== decision.targetCommitish.toLowerCase());
+        if (claimedBy === undefined)
+            return decision;
+        return this.failed(`The version '${decision.tag}' is already taken by commit '${claimedBy}', not '${decision.targetCommitish}' - nothing will be published. ` +
+            'Another run may have claimed it, or a tag without a release was left behind. Re-run the workflow to work out the next version, ' +
+            'or remove the stray tag if no release uses it.');
+    }
+    failed(failureMessage) {
+        this._logger.error(failureMessage);
+        return { ...nothingToRelease('error'), failureMessage };
+    }
+}
+
 // EXTERNAL MODULE: ./node_modules/semver/index.js
 var semver = __nccwpck_require__(2088);
 var semver_default = /*#__PURE__*/__nccwpck_require__.n(semver);
@@ -40130,24 +40200,6 @@ class AggregatedReleaseNotes {
         return /^(?: {2,}|\t)/.test(line) || !afterBlank;
     }
 }
-
-;// CONCATENATED MODULE: ./Source/ReleaseDecision.ts
-/**
- * The decision to release nothing at all. This is what every failure and every "not a release" path resolves
- * to, so that the action always fails closed - carrying the reason it got there.
- */
-const nothingToRelease = (reason) => ({
-    shouldPublish: false,
-    shouldCreateRelease: false,
-    version: '',
-    tag: '',
-    isPrerelease: false,
-    isIsolatedForPullRequest: false,
-    releaseNotes: '',
-    previousVersion: '',
-    targetCommitish: '',
-    reason
-});
 
 ;// CONCATENATED MODULE: ./Source/ResolvedIssues.ts
 /**
@@ -40977,7 +41029,9 @@ class Releases {
         return lookup;
     }
     async lookupTagCommit(tag) {
-        const { sha, type } = await this.peelTag(tag);
+        return this.commitFrom(tag, await this.peelTag(tag));
+    }
+    commitFrom(tag, { sha, type }) {
         if (!commitSha.test(sha))
             throw new Error(unresolvedTagMessage(tag));
         if (type === 'blob' || type === 'tree')
@@ -40987,14 +41041,20 @@ class Releases {
         return sha;
     }
     async peelTag(tag) {
-        const { owner, repo } = this._context.repo;
-        const ref = await this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` }).catch((cause) => {
+        const ref = await this.getTagRef(tag).catch((cause) => {
             // A missing ref retires the tag for duplicate checks; a missing annotated object does not.
             if (cause?.status === 404)
                 this._missingTagRefs.add(tag);
             throw cause;
         });
-        let object = ref.data.object;
+        return this.peel(ref.data.object);
+    }
+    getTagRef(tag) {
+        const { owner, repo } = this._context.repo;
+        return this._octokit.git.getRef({ owner, repo, ref: `tags/${tag}` });
+    }
+    async peel(object) {
+        const { owner, repo } = this._context.repo;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
         }
@@ -41011,6 +41071,35 @@ class Releases {
             const target = commit ?? existing.data.target_commitish;
             this._logger.info(`A release already exists for tag '${tag}', pointing at '${target}'.`);
             return target;
+        }
+        catch (ex) {
+            if (ex.status === 404)
+                return undefined;
+            throw ex;
+        }
+    }
+    /**
+     * Looked up fresh and kept apart from the shared tag cache: whether a version is free must rest on this
+     * lookup alone. Only this lookup's tag ref being missing means the tag is free; a missing annotated tag
+     * object, or any other failure, is a tag that cannot be ruled out.
+     */
+    async tagTargetOf(tag) {
+        let ref;
+        try {
+            ref = await this.getTagRef(tag);
+        }
+        catch (ex) {
+            if (ex?.status === 404)
+                return undefined;
+            throw ex;
+        }
+        return this.commitFrom(tag, await this.peel(ref.data.object));
+    }
+    async notesOf(tag) {
+        const { owner, repo } = this._context.repo;
+        try {
+            const existing = await this._octokit.repos.getReleaseByTag({ owner, repo, tag });
+            return existing.data.body ?? '';
         }
         catch (ex) {
             if (ex.status === 404)
@@ -41679,14 +41768,19 @@ const writeSummary = async (decision, logger) => {
 
 
 
+
 const run = async () => {
     const deferRelease = inputs.deferRelease;
     // GITHUB_API_URL is always set by the runner (to https://api.github.com on github.com, or the enterprise
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new dist_src_Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
     const releases = new Releases(octokit, github_context, logger, inputs.tagPrefix);
-    const handleVersion = new HandleVersion(new PullRequests(octokit, github_context, logger), new Versions(releases, logger, inputs), new ReleaseDecisions(), inputs, github_context, logger, (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, github_context, logger) : undefined);
-    const decision = await handleVersion.run();
+    const handleVersion = new HandleVersion(new PullRequests(octokit, github_context, logger), new Versions(releases, logger, inputs), 
+    // A deferred decision is recorded only once it has been checked: the variable is job-wide, so a later
+    // step in the same job must never pick up a decision the check rejected.
+    deferRelease ? { record: () => undefined, read: () => undefined } : new ReleaseDecisions(), inputs, github_context, logger, (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, github_context, logger) : undefined);
+    const decided = await handleVersion.run();
+    const decision = deferRelease ? await new DeferredVersionCheck(releases, new ReleaseDecisions(), logger).check(decided) : decided;
     const releaseDecision = deferRelease
         ? ReleaseDecisionPayload.encode(decision, { repository: `${github_context.repo.owner}/${github_context.repo.repo}`, tagPrefix: inputs.tagPrefix })
         : undefined;
