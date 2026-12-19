@@ -19,7 +19,7 @@
   },
   "scripts": {
     "clean": "rm -rf dist",
-    "build": "ncc build -o dist/main ./Source/main.ts && ncc build -o dist/post ./Source/post.ts",
+    "build": "ncc build -o dist/main ./Source/main.ts && ncc build -o dist/post ./Source/post.ts && ncc build -o dist/finalize ./Source/finalize.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint Source --fix --cache",
     "lint:ci": "eslint Source",

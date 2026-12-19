@@ -40029,7 +40029,7 @@ class VersionClaimedByAnotherCommit extends Error {
 
 
 /**
- * The post step of the action. Creates the GitHub release for the decision the main step recorded.
+ * Creates the GitHub release in the post step or finalize action, using the decision the main step recorded.
  *
  * It never works the version out for itself: the main step is the single place that decides whether anything
  * should be released at all, and this step only carries that decision out.
@@ -40041,26 +40041,32 @@ class HandleRelease {
     _context;
     _logger;
     _closeResolvedIssues;
-    constructor(_releases, _decisions, _issues, _context, _logger, _closeResolvedIssues = true) {
+    _deferred;
+    constructor(_releases, _decisions, _issues, _context, _logger, _closeResolvedIssues = true, _deferred = false) {
         this._releases = _releases;
         this._decisions = _decisions;
         this._issues = _issues;
         this._context = _context;
         this._logger = _logger;
         this._closeResolvedIssues = _closeResolvedIssues;
+        this._deferred = _deferred;
     }
     async run() {
+        if (this._deferred) {
+            this._logger.info('Release creation is deferred - the finalize action (Cratis/release-action/finalize) creates the release from the release-decision output.');
+            return 'deferred';
+        }
         const decision = this._decisions.read();
         if (!decision) {
             this._logger.info('The main step did not record a release decision - no release will be created.');
-            return;
+            return 'not-requested';
         }
         if (!decision.shouldCreateRelease) {
             const reason = decision.reason ? ` (reason: ${decision.reason})` : '';
             this._logger.info(`The main step decided that no GitHub release should be created for this run${reason}.`);
-            return;
+            return 'not-requested';
         }
-        await this.createRelease(decision);
+        return this.createRelease(decision);
     }
     async createRelease(decision) {
         const tag = decision.tag;
@@ -40074,11 +40080,11 @@ class HandleRelease {
                 throw new VersionClaimedByAnotherCommit(tag, existingTarget, targetCommitish);
             }
             this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
-            return;
+            return 'already-released';
         }
         if (await this._releases.existsForSha(targetCommitish)) {
             this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
-            return;
+            return 'commit-already-released';
         }
         this._logger.info(`Creating release '${tag}' for commit '${targetCommitish}'.`);
         const notes = ReleaseNotes.withoutComments(decision.releaseNotes);
@@ -40095,6 +40101,7 @@ class HandleRelease {
         });
         this._logger.info('GitHub release created.');
         await this.closeResolvedIssues(tag, notes, decision.allowedIssueClosures);
+        return 'created';
     }
     /**
      * Closes the issues the release notes say this release resolves.
@@ -40434,6 +40441,7 @@ class Releases {
     }
     async create(release) {
         const { owner, repo } = this._context.repo;
+        const makeLatest = await this.makeLatestFor(release);
         try {
             await this._octokit.repos.createRelease({
                 owner,
@@ -40443,7 +40451,8 @@ class Releases {
                 body: release.notes,
                 generate_release_notes: release.generateNotes,
                 prerelease: release.isPrerelease,
-                target_commitish: release.targetCommitish
+                target_commitish: release.targetCommitish,
+                ...(makeLatest ? { make_latest: makeLatest } : {})
             });
         }
         catch (ex) {
@@ -40453,6 +40462,31 @@ class Releases {
             if (status !== 422)
                 throw ex;
             await this.reconcileWithExisting(release, ex);
+        }
+    }
+    /**
+     * GitHub marks every newly published release as the latest by default, so a release cut after a higher
+     * version - a finalize re-run for an older decision, or a maintenance release - would take the latest
+     * marker from it. Such a release is created with `make_latest: false`; anything else keeps GitHub's default.
+     * A failed lookup keeps the default too: the marker is not worth failing a release over.
+     */
+    async makeLatestFor(release) {
+        if (release.isPrerelease)
+            return undefined;
+        const version = semver_default().parse(this.stripTagPrefix(release.tag));
+        if (!version)
+            return undefined;
+        try {
+            const highest = this.highest(this.releaseVersions(await this.getAll()));
+            if (!highest || !semver_default().gt(highest, version))
+                return undefined;
+            this._logger.warn(`Release ${highest.version} is newer than '${release.tag}' - creating '${release.tag}' without marking it as the latest release.`);
+            return 'false';
+        }
+        catch (ex) {
+            this._logger.warn('Could not compare with the published releases - leaving the latest release marker to GitHub.');
+            this._logger.warn(ex);
+            return undefined;
         }
     }
     /**
@@ -40616,6 +40650,14 @@ const inputs = {
         // Absent means on. The references are already in the notes and already mean "this release delivers
         // that issue", so the useful default is to act on them; a repository that does not want it says so.
         return getInput('close-resolved-issues').trim().toLowerCase() !== 'false';
+    },
+    get deferRelease() {
+        const value = getInput('defer-release').trim().toLowerCase();
+        if (value === '' || value === 'false')
+            return false;
+        if (value === 'true')
+            return true;
+        throw new Error("defer-release must be 'true' or 'false'.");
     }
 };
 
@@ -40663,7 +40705,7 @@ const run = async () => {
     // GITHUB_API_URL is always set by the runner (to https://api.github.com on github.com, or the enterprise
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new dist_src_Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
-    const handleRelease = new HandleRelease(new Releases(octokit, github_context, logger, inputs.tagPrefix), new ReleaseDecisions(), new Issues(octokit, github_context, logger), github_context, logger, inputs.closeResolvedIssues);
+    const handleRelease = new HandleRelease(new Releases(octokit, github_context, logger, inputs.tagPrefix), new ReleaseDecisions(), new Issues(octokit, github_context, logger), github_context, logger, inputs.closeResolvedIssues, inputs.deferRelease ?? false);
     await handleRelease.run();
 };
 run().catch(ex => setFailed(ex instanceof Error ? ex : String(ex)));

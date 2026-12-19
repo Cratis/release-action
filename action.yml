@@ -46,6 +46,10 @@ inputs:
     description: "Whether to close the issues the release notes name as resolved. Only the trailing parenthesized form is read - a note bullet ending in '(#123)'. Prose mentions and cross-repository references are left alone. Set to 'false' to turn it off. Needs a token with 'issues: write'."
     required: false
     default: "true"
+  defer-release:
+    description: "When 'true', the post step creates nothing; the main step sets the `release-decision` output and the release is created later by `Cratis/release-action/finalize`. Default 'false' keeps release creation in the post step."
+    required: false
+    default: "false"
 
 outputs:
   should-publish:
@@ -68,6 +72,8 @@ outputs:
     description: "When reason is 'already-released': the version of the published release that already points at this commit, so publishing jobs can resume at that exact version. Empty otherwise, and empty when no single published release with a canonical stable version can be resolved."
   released-tag:
     description: "When reason is 'already-released': the tag of the published release that already points at this commit. Empty otherwise, and empty when no single published release with a canonical stable version can be resolved."
+  release-decision:
+    description: "Set only when `defer-release` is 'true': an opaque, versioned payload with everything the finalize action needs. Pass it unchanged to `Cratis/release-action/finalize`. Empty otherwise."
 
 branding:
   icon: "tag"

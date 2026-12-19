@@ -5,11 +5,12 @@ import { IReleaseDecisions } from './IReleaseDecisions';
 import { IReleases } from './IReleases';
 import { ReleaseDecision } from './ReleaseDecision';
 import { ReleaseNotes } from './ReleaseNotes';
+import { ReleaseOutcome } from './ReleaseOutcome';
 import { ResolvedIssues } from './ResolvedIssues';
 import { VersionClaimedByAnotherCommit } from './VersionClaimedByAnotherCommit';
 
 /**
- * The post step of the action. Creates the GitHub release for the decision the main step recorded.
+ * Creates the GitHub release in the post step or finalize action, using the decision the main step recorded.
  *
  * It never works the version out for itself: the main step is the single place that decides whether anything
  * should be released at all, and this step only carries that decision out.
@@ -22,26 +23,32 @@ export class HandleRelease {
         readonly _issues: IIssues,
         readonly _context: IActionContext,
         readonly _logger: ILogger,
-        readonly _closeResolvedIssues: boolean = true) {
+        readonly _closeResolvedIssues: boolean = true,
+        readonly _deferred: boolean = false) {
     }
 
-    async run(): Promise<void> {
+    async run(): Promise<ReleaseOutcome> {
+        if (this._deferred) {
+            this._logger.info('Release creation is deferred - the finalize action (Cratis/release-action/finalize) creates the release from the release-decision output.');
+            return 'deferred';
+        }
+
         const decision = this._decisions.read();
         if (!decision) {
             this._logger.info('The main step did not record a release decision - no release will be created.');
-            return;
+            return 'not-requested';
         }
 
         if (!decision.shouldCreateRelease) {
             const reason = decision.reason ? ` (reason: ${decision.reason})` : '';
             this._logger.info(`The main step decided that no GitHub release should be created for this run${reason}.`);
-            return;
+            return 'not-requested';
         }
 
-        await this.createRelease(decision);
+        return this.createRelease(decision);
     }
 
-    private async createRelease(decision: ReleaseDecision): Promise<void> {
+    private async createRelease(decision: ReleaseDecision): Promise<ReleaseOutcome> {
         const tag = decision.tag;
         const targetCommitish = decision.targetCommitish || this._context.sha;
 
@@ -55,12 +62,12 @@ export class HandleRelease {
             }
 
             this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
-            return;
+            return 'already-released';
         }
 
         if (await this._releases.existsForSha(targetCommitish)) {
             this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
-            return;
+            return 'commit-already-released';
         }
 
         this._logger.info(`Creating release '${tag}' for commit '${targetCommitish}'.`);
@@ -83,6 +90,7 @@ export class HandleRelease {
         this._logger.info('GitHub release created.');
 
         await this.closeResolvedIssues(tag, notes, decision.allowedIssueClosures);
+        return 'created';
     }
 
     /**

@@ -20,7 +20,8 @@ const run = async (): Promise<void> => {
         new Issues(octokit, context, logger),
         context,
         logger,
-        inputs.closeResolvedIssues);
+        inputs.closeResolvedIssues,
+        inputs.deferRelease ?? false);
 
     await handleRelease.run();
 };
