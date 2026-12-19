@@ -1,4 +1,5 @@
 import { ILogger } from './ILogger';
+import { IReleaseDecisions } from './IReleaseDecisions';
 import { IReleases } from './IReleases';
 import { ReleaseDecision, nothingToRelease } from './ReleaseDecision';
 
@@ -10,26 +11,37 @@ import { ReleaseDecision, nothingToRelease } from './ReleaseDecision';
  * late to notice that the tag belongs to another commit: by then an image may already carry the version. A tag or
  * release for the decided tag at the decided commit is a re-run and passes. Two runs that both decide before
  * either finalizes are not caught here - only a workflow-wide concurrency group prevents that.
+ *
+ * Only the checked decision is recorded for later steps of the job, so none of them can act on one it rejected.
  */
 export class DeferredVersionCheck {
 
     constructor(
         readonly _releases: IReleases,
+        readonly _decisions: IReleaseDecisions,
         readonly _logger: ILogger) {
     }
 
     async check(decision: ReleaseDecision): Promise<ReleaseDecision> {
-        if (!decision.shouldCreateRelease) return decision;
+        const checked = await this.checked(decision);
+        this._decisions.record(checked);
+        return checked;
+    }
 
-        let claimedBy: string | undefined;
+    private async checked(decision: ReleaseDecision): Promise<ReleaseDecision> {
+        if (!decision.shouldPublish || !decision.tag) return decision;
+
+        let claims: (string | undefined)[];
         try {
-            claimedBy = (await this._releases.targetOf(decision.tag)) ?? (await this._releases.tagTargetOf(decision.tag));
+            // Looked up independently: a release recording one commit must not hide a tag moved to another.
+            claims = [await this._releases.targetOf(decision.tag), await this._releases.tagTargetOf(decision.tag)];
         } catch (ex) {
             this._logger.error(ex);
             return this.failed(`Could not check whether '${decision.tag}' is already taken by another commit - nothing will be published.`);
         }
 
-        if (claimedBy === undefined || claimedBy.toLowerCase() === decision.targetCommitish.toLowerCase()) return decision;
+        const claimedBy = claims.find(claim => claim !== undefined && claim.toLowerCase() !== decision.targetCommitish.toLowerCase());
+        if (claimedBy === undefined) return decision;
 
         return this.failed(
             `The version '${decision.tag}' is already taken by commit '${claimedBy}', not '${decision.targetCommitish}' - nothing will be published. ` +

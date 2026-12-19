@@ -102,6 +102,11 @@ export class Releases implements IReleases {
         if (cached) return cached;
         const lookup = this.lookupTagCommit(tag);
         this._tagCommits.set(tag, lookup);
+
+        // A failed lookup is not remembered, so a later check asks again rather than repeating a stale failure.
+        lookup.catch(() => {
+            if (this._tagCommits.get(tag) === lookup) this._tagCommits.delete(tag);
+        });
         return lookup;
     }
 
@@ -120,6 +125,7 @@ export class Releases implements IReleases {
             if ((cause as { status?: number })?.status === 404) this._missingTagRefs.add(tag);
             throw cause;
         });
+        this._missingTagRefs.delete(tag);
         let object = ref.data.object;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
@@ -148,6 +154,19 @@ export class Releases implements IReleases {
     async tagTargetOf(tag: string): Promise<string | undefined> {
         try {
             return await this.resolveReleaseTag(tag);
+        } catch (ex) {
+            // Only a missing tag ref means the tag is free; a missing annotated tag object is a broken tag.
+            if (this._missingTagRefs.has(tag)) return undefined;
+            throw ex;
+        }
+    }
+
+    async notesOf(tag: string): Promise<string | undefined> {
+        const { owner, repo } = this._context.repo;
+
+        try {
+            const existing = await this._octokit.repos.getReleaseByTag({ owner, repo, tag });
+            return existing.data.body ?? '';
         } catch (ex) {
             if ((ex as { status?: number }).status === 404) return undefined;
             throw ex;

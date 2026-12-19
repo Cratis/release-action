@@ -40079,9 +40079,8 @@ class HandleRelease {
             if (existingTarget !== targetCommitish) {
                 throw new VersionClaimedByAnotherCommit(tag, existingTarget, targetCommitish);
             }
-            // A re-run after closing issues failed must still close them; closing a closed issue is a no-op.
             this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
-            await this.closeResolvedIssues(tag, ReleaseNotes.withoutComments(decision.releaseNotes), decision.allowedIssueClosures);
+            await this.closeIssuesResolvedByExistingRelease(tag, decision);
             return 'already-released';
         }
         if (await this._releases.existsForSha(targetCommitish)) {
@@ -40102,8 +40101,39 @@ class HandleRelease {
             targetCommitish
         });
         this._logger.info('GitHub release created.');
-        await this.closeResolvedIssues(tag, notes, decision.allowedIssueClosures);
+        await this.closeResolvedIssues(tag, ResolvedIssues.in(notes), decision.allowedIssueClosures);
         return 'created';
+    }
+    /**
+     * A re-run after closing issues failed must still close them; closing a closed issue is a no-op. Only issues
+     * the published release also names are closed, so a re-run with different notes cannot close an issue the
+     * release never mentioned.
+     */
+    async closeIssuesResolvedByExistingRelease(tag, decision) {
+        if (!this._closeResolvedIssues) {
+            return;
+        }
+        const decided = ResolvedIssues.in(ReleaseNotes.withoutComments(decision.releaseNotes));
+        if (decided.length === 0) {
+            return;
+        }
+        let published;
+        try {
+            published = await this._releases.notesOf(tag);
+        }
+        catch (ex) {
+            this._logger.warn(ex);
+        }
+        if (published === undefined) {
+            this._logger.warn(`Could not read the notes of release '${tag}' - leaving its resolved issues as they are.`);
+            return;
+        }
+        const named = new Set(ResolvedIssues.in(published));
+        const unnamed = decided.filter(issue => !named.has(issue));
+        if (unnamed.length > 0) {
+            this._logger.warn(`Leaving ${unnamed.map(issue => `#${issue}`).join(', ')} open: the published release '${tag}' does not name them as resolved.`);
+        }
+        await this.closeResolvedIssues(tag, decided.filter(issue => named.has(issue)), decision.allowedIssueClosures);
     }
     /**
      * Closes the issues the release notes say this release resolves.
@@ -40115,11 +40145,10 @@ class HandleRelease {
      * Read from the published notes, so an issue named only inside a comment the release does not show is not
      * closed by it. The main step must also have authorized the closure.
      */
-    async closeResolvedIssues(tag, notes, allowedIssueClosures = []) {
+    async closeResolvedIssues(tag, resolved, allowedIssueClosures = []) {
         if (!this._closeResolvedIssues) {
             return;
         }
-        const resolved = ResolvedIssues.in(notes);
         if (resolved.length === 0) {
             return;
         }
@@ -40318,6 +40347,7 @@ class FinalizeRelease {
 }
 
 ;// CONCATENATED MODULE: ./Source/Issues.ts
+const maximumCommentPages = 10;
 class Issues {
     _octokit;
     _context;
@@ -40341,9 +40371,31 @@ class Issues {
             this._logger.info(`#${number} is a pull request rather than an issue - leaving it alone.`);
             return false;
         }
-        await this._octokit.rest.issues.createComment({ owner, repo, issue_number: number, body: comment });
+        // A retry after the comment was posted but closing failed must not say it twice.
+        if (await this.hasComment(number, comment)) {
+            this._logger.info(`Issue #${number} already says why it is being closed - not saying it again.`);
+        }
+        else {
+            await this._octokit.rest.issues.createComment({ owner, repo, issue_number: number, body: comment });
+        }
         await this._octokit.rest.issues.update({ owner, repo, issue_number: number, state: 'closed', state_reason: 'completed' });
         return true;
+    }
+    /**
+     * Whether the issue has a comment with exactly this body. Bounded, so an issue with a very long discussion
+     * costs at most a few requests - past the bound the comment is posted again rather than looked for further.
+     */
+    async hasComment(number, body) {
+        const { owner, repo } = this._context.repo;
+        const pages = this._octokit.paginate.iterator(this._octokit.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+        let page = 0;
+        for await (const { data } of pages) {
+            if (data.some(existing => existing.body === body))
+                return true;
+            if (++page >= maximumCommentPages)
+                return false;
+        }
+        return false;
     }
 }
 
@@ -40456,6 +40508,11 @@ class Releases {
             return cached;
         const lookup = this.lookupTagCommit(tag);
         this._tagCommits.set(tag, lookup);
+        // A failed lookup is not remembered, so a later check asks again rather than repeating a stale failure.
+        lookup.catch(() => {
+            if (this._tagCommits.get(tag) === lookup)
+                this._tagCommits.delete(tag);
+        });
         return lookup;
     }
     async lookupTagCommit(tag) {
@@ -40476,6 +40533,7 @@ class Releases {
                 this._missingTagRefs.add(tag);
             throw cause;
         });
+        this._missingTagRefs.delete(tag);
         let object = ref.data.object;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
@@ -40503,6 +40561,19 @@ class Releases {
     async tagTargetOf(tag) {
         try {
             return await this.resolveReleaseTag(tag);
+        }
+        catch (ex) {
+            // Only a missing tag ref means the tag is free; a missing annotated tag object is a broken tag.
+            if (this._missingTagRefs.has(tag))
+                return undefined;
+            throw ex;
+        }
+    }
+    async notesOf(tag) {
+        const { owner, repo } = this._context.repo;
+        try {
+            const existing = await this._octokit.repos.getReleaseByTag({ owner, repo, tag });
+            return existing.data.body ?? '';
         }
         catch (ex) {
             if (ex.status === 404)

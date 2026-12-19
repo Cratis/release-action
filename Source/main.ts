@@ -25,14 +25,16 @@ const run = async (): Promise<void> => {
     const handleVersion = new HandleVersion(
         new PullRequests(octokit, context, logger),
         new Versions(releases, logger, inputs),
-        new ReleaseDecisions(),
+        // A deferred decision is recorded only once it has been checked: the variable is job-wide, so a later
+        // step in the same job must never pick up a decision the check rejected.
+        deferRelease ? { record: () => undefined, read: () => undefined } : new ReleaseDecisions(),
         inputs,
         context,
         logger,
         (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, context, logger) : undefined);
 
     const decided = await handleVersion.run();
-    const decision = deferRelease ? await new DeferredVersionCheck(releases, logger).check(decided) : decided;
+    const decision = deferRelease ? await new DeferredVersionCheck(releases, new ReleaseDecisions(), logger).check(decided) : decided;
     const releaseDecision = deferRelease
         ? ReleaseDecisionPayload.encode(decision, { repository: `${context.repo.owner}/${context.repo.repo}`, tagPrefix: inputs.tagPrefix })
         : undefined;

@@ -39643,26 +39643,37 @@ const nothingToRelease = (reason) => ({
  * late to notice that the tag belongs to another commit: by then an image may already carry the version. A tag or
  * release for the decided tag at the decided commit is a re-run and passes. Two runs that both decide before
  * either finalizes are not caught here - only a workflow-wide concurrency group prevents that.
+ *
+ * Only the checked decision is recorded for later steps of the job, so none of them can act on one it rejected.
  */
 class DeferredVersionCheck {
     _releases;
+    _decisions;
     _logger;
-    constructor(_releases, _logger) {
+    constructor(_releases, _decisions, _logger) {
         this._releases = _releases;
+        this._decisions = _decisions;
         this._logger = _logger;
     }
     async check(decision) {
-        if (!decision.shouldCreateRelease)
+        const checked = await this.checked(decision);
+        this._decisions.record(checked);
+        return checked;
+    }
+    async checked(decision) {
+        if (!decision.shouldPublish || !decision.tag)
             return decision;
-        let claimedBy;
+        let claims;
         try {
-            claimedBy = (await this._releases.targetOf(decision.tag)) ?? (await this._releases.tagTargetOf(decision.tag));
+            // Looked up independently: a release recording one commit must not hide a tag moved to another.
+            claims = [await this._releases.targetOf(decision.tag), await this._releases.tagTargetOf(decision.tag)];
         }
         catch (ex) {
             this._logger.error(ex);
             return this.failed(`Could not check whether '${decision.tag}' is already taken by another commit - nothing will be published.`);
         }
-        if (claimedBy === undefined || claimedBy.toLowerCase() === decision.targetCommitish.toLowerCase())
+        const claimedBy = claims.find(claim => claim !== undefined && claim.toLowerCase() !== decision.targetCommitish.toLowerCase());
+        if (claimedBy === undefined)
             return decision;
         return this.failed(`The version '${decision.tag}' is already taken by commit '${claimedBy}', not '${decision.targetCommitish}' - nothing will be published. ` +
             'Another run may have claimed it, or a tag without a release was left behind. Re-run the workflow to work out the next version, ' +
@@ -41015,6 +41026,11 @@ class Releases {
             return cached;
         const lookup = this.lookupTagCommit(tag);
         this._tagCommits.set(tag, lookup);
+        // A failed lookup is not remembered, so a later check asks again rather than repeating a stale failure.
+        lookup.catch(() => {
+            if (this._tagCommits.get(tag) === lookup)
+                this._tagCommits.delete(tag);
+        });
         return lookup;
     }
     async lookupTagCommit(tag) {
@@ -41035,6 +41051,7 @@ class Releases {
                 this._missingTagRefs.add(tag);
             throw cause;
         });
+        this._missingTagRefs.delete(tag);
         let object = ref.data.object;
         for (let depth = 0; object.type === 'tag' && depth < 16; depth++) {
             object = (await this._octokit.git.getTag({ owner, repo, tag_sha: object.sha })).data.object;
@@ -41062,6 +41079,19 @@ class Releases {
     async tagTargetOf(tag) {
         try {
             return await this.resolveReleaseTag(tag);
+        }
+        catch (ex) {
+            // Only a missing tag ref means the tag is free; a missing annotated tag object is a broken tag.
+            if (this._missingTagRefs.has(tag))
+                return undefined;
+            throw ex;
+        }
+    }
+    async notesOf(tag) {
+        const { owner, repo } = this._context.repo;
+        try {
+            const existing = await this._octokit.repos.getReleaseByTag({ owner, repo, tag });
+            return existing.data.body ?? '';
         }
         catch (ex) {
             if (ex.status === 404)
@@ -41737,9 +41767,12 @@ const run = async () => {
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new dist_src_Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
     const releases = new Releases(octokit, github_context, logger, inputs.tagPrefix);
-    const handleVersion = new HandleVersion(new PullRequests(octokit, github_context, logger), new Versions(releases, logger, inputs), new ReleaseDecisions(), inputs, github_context, logger, (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, github_context, logger) : undefined);
+    const handleVersion = new HandleVersion(new PullRequests(octokit, github_context, logger), new Versions(releases, logger, inputs), 
+    // A deferred decision is recorded only once it has been checked: the variable is job-wide, so a later
+    // step in the same job must never pick up a decision the check rejected.
+    deferRelease ? { record: () => undefined, read: () => undefined } : new ReleaseDecisions(), inputs, github_context, logger, (inputs.releaseWindow ?? 0) > 0 ? new PendingPullRequests(octokit, releases, github_context, logger) : undefined);
     const decided = await handleVersion.run();
-    const decision = deferRelease ? await new DeferredVersionCheck(releases, logger).check(decided) : decided;
+    const decision = deferRelease ? await new DeferredVersionCheck(releases, new ReleaseDecisions(), logger).check(decided) : decided;
     const releaseDecision = deferRelease
         ? ReleaseDecisionPayload.encode(decision, { repository: `${github_context.repo.owner}/${github_context.repo.repo}`, tagPrefix: inputs.tagPrefix })
         : undefined;
