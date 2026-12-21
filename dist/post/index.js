@@ -40711,8 +40711,10 @@ class Releases {
     async publishDraft(draft, isPrerelease) {
         const { owner, repo } = this._context.repo;
         const makeLatest = await this.makeLatestFor({ tag: draft.tag, isPrerelease }, 'publishing');
+        // Checked before claiming the tag so a mismatch writes nothing, and again right before publishing.
         await this.ensureStillDraft(draft);
         await this.claimTag(draft);
+        await this.ensureStillDraft(draft);
         let body;
         try {
             const { data } = await this._octokit.repos.updateRelease({

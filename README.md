@@ -673,7 +673,8 @@ with `git push --delete origin <tag>` and rerun the publish job.
 Contract note: the finalize inputs are a published contract of this action. The prior manifest is
 `finalize/action.yml` at v1.7.1 (no `draft` or `release-id` input) as amended by v1.8.0 (`draft` defaulting to
 `'false'`, which also published matching drafts). This revision restores the v1.7.x behavior for callers that omit
-`draft`; publishing a draft is only possible through `release-id`. This repository has no conformance vectors for
+`draft`; publishing a draft is only possible through `release-id`, and an explicit `draft: 'false'` without
+`release-id` now fails with guidance instead of skipping. This repository has no conformance vectors for
 the action contract; the specs under `Source/for_FinalizeRelease` are its executable checks.
 
 ### Finalize outputs
