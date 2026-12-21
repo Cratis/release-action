@@ -3,6 +3,7 @@ import { SemVer } from 'semver';
 import { Release } from './Release';
 import { ReleaseDraft } from './ReleaseDraft';
 import { ReleasedVersion } from './ReleasedVersion';
+import { ReleaseSummary } from './ReleaseSummary';
 
 /**
  * Defines the GitHub releases of the repository the action is running for.
@@ -35,10 +36,17 @@ export interface IReleases {
      */
     notesOf(tag: string): Promise<string | undefined>;
 
-    /** Finds a draft by its intended tag, which may not exist as a Git ref yet. */
-    draftFor(tag: string): Promise<ReleaseDraft | undefined>;
+    /** Finds every draft by its intended tag, which may not exist as a Git ref yet. */
+    draftsFor(tag: string): Promise<ReleaseDraft[]>;
 
-    /** Publishes a draft in place and returns its published notes. */
+    /** Reads a release by its id, or undefined when it does not exist (deleted, or never existed). */
+    releaseById(id: number): Promise<ReleaseSummary | undefined>;
+
+    /**
+     * Publishes a draft in place and returns its published notes. The tag is first claimed at the draft's
+     * commit without force, and read back afterwards: `VersionClaimedByAnotherCommit` is thrown when the tag
+     * is, or has become, another commit's - before publishing in the first case, after in the second.
+     */
     publishDraft(draft: ReleaseDraft, isPrerelease: boolean): Promise<string>;
 
     /**
@@ -56,7 +64,8 @@ export interface IReleases {
     /**
      * Creates the release. When a release for the tag turns out to exist already, it is left alone if it points
      * at the same commit, and `VersionClaimedByAnotherCommit` is thrown if it points at another. A 403 caused by the commit's workflows differing from the default branch's is thrown
-     * as `WorkflowsDifferFromDefaultBranch`; any other 403 keeps its original error.
+     * as `WorkflowsDifferFromDefaultBranch`; any other 403 keeps its original error. Resolves to the id of the
+     * release it created, or undefined when none was created by this call.
      */
-    create(release: Release): Promise<void>;
+    create(release: Release): Promise<number | undefined>;
 }

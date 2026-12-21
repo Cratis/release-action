@@ -18,6 +18,10 @@ describe('when finalizing a draft again at the same tag and commit', () => {
         result.outcome.should.equal('draft-exists');
     });
 
+    it('should report the id of the reused draft', () => {
+        (result.releaseId as number).should.equal(255);
+    });
+
     it('should not create a duplicate', () => {
         run.github.createRelease.called.should.be.false;
     });

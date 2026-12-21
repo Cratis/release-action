@@ -11,6 +11,8 @@ export type FakeOctokit = {
     createRelease: SinonStub;
     updateRelease: SinonStub;
     getRef: SinonStub;
+    createRef: SinonStub;
+    getRelease: SinonStub;
     getRepository: SinonStub;
     getContent: SinonStub;
     getTag: SinonStub;
@@ -54,6 +56,11 @@ export const aFakeOctokit = (): FakeOctokit => {
     const updateRelease = sinon.stub();
     const pullsGet = sinon.stub();
     const getRef = sinon.stub();
+    const createRef = sinon.stub().resolves({ data: {} });
+    const getRelease = sinon.stub().callsFake(({ release_id }: { release_id: number }) => {
+        const found = releasePages.flat().find(release => (release as { id: number }).id === release_id);
+        return found ? Promise.resolve({ data: found }) : Promise.reject(Object.assign(new Error('Not found'), { status: 404 }));
+    });
     const getTag = sinon.stub();
     const getRepository = sinon.stub().resolves({ data: { default_branch: 'main' } });
     const getContent = sinon.stub();
@@ -62,9 +69,9 @@ export const aFakeOctokit = (): FakeOctokit => {
     const octokit = {
         graphql,
         paginate: Object.assign(paginate, { iterator }),
-        repos: { get: getRepository, getContent, getCommit, getReleaseByTag, createRelease, updateRelease, listReleases, listTags, listPullRequestsAssociatedWithCommit },
+        repos: { get: getRepository, getContent, getCommit, getReleaseByTag, getRelease, createRelease, updateRelease, listReleases, listTags, listPullRequestsAssociatedWithCommit },
         pulls: { get: pullsGet },
-        git: { getRef, getTag }
+        git: { getRef, getTag, createRef }
     } as unknown as Octokit;
 
     return {
@@ -77,6 +84,8 @@ export const aFakeOctokit = (): FakeOctokit => {
         createRelease,
         updateRelease,
         getRef,
+        createRef,
+        getRelease,
         getRepository,
         getContent,
         getTag,

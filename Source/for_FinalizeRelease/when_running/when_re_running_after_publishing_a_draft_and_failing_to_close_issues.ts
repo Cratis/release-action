@@ -9,7 +9,7 @@ describe('when re-running finalize after publishing a draft but failing to close
     let result: Awaited<ReturnType<FinalizeRelease['run']>>;
 
     beforeEach(async () => {
-        run = aFinalizeRunWithGitHub(false);
+        run = aFinalizeRunWithGitHub(undefined, 255);
         const draft = aDraftRelease();
         const published = { ...draft, draft: false };
         run.github.setReleases([draft]);

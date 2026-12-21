@@ -21,8 +21,9 @@ export const setOutputsFrom = (decision: ReleaseDecision, releaseDecision?: stri
 };
 
 /** Sets the outputs of the finalize action. */
-export const setFinalizeOutputsFrom = (result: { version: string; tag: string; outcome: ReleaseOutcome }): void => {
+export const setFinalizeOutputsFrom = (result: { version: string; tag: string; outcome: ReleaseOutcome; releaseId?: number }): void => {
     setOutput('version', result.version);
     setOutput('tag', result.tag);
     setOutput('outcome', result.outcome);
+    if (result.releaseId !== undefined) setOutput('release-id', result.releaseId);
 };

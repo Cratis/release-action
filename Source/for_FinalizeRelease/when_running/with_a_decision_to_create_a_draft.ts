@@ -10,6 +10,7 @@ describe('when finalizing a decision to create a draft', () => {
 
     beforeEach(async () => {
         run = aFinalizeRunWithGitHub(true);
+        run.github.createRelease.resolves({ data: { id: 300 } });
         result = await run.run(decide());
     });
 
@@ -24,7 +25,7 @@ describe('when finalizing a decision to create a draft', () => {
     });
 
     it('should report that the draft was created', () => {
-        result.should.deep.equal({ version: '1.2.4', tag: 'v1.2.4', outcome: 'draft-created' });
+        result.should.deep.equal({ version: '1.2.4', tag: 'v1.2.4', outcome: 'draft-created', releaseId: 300 });
     });
 
     it('should not close any issues', () => {

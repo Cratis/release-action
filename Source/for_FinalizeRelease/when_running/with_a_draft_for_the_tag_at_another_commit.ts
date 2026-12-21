@@ -4,12 +4,12 @@ import { VersionClaimedByAnotherCommit } from '../../VersionClaimedByAnotherComm
 import { decide } from '../given/a_finalize_run';
 import { aDraftRelease, aFinalizeRunWithGitHub } from '../given/a_finalize_run_with_github';
 
-describe.each([true, false])('when finalizing with draft: %s and a draft at another commit', draft => {
+describe('when finalizing with draft: true and a draft at another commit', () => {
     let run: ReturnType<typeof aFinalizeRunWithGitHub>;
     let thrown: unknown;
 
     beforeEach(async () => {
-        run = aFinalizeRunWithGitHub(draft);
+        run = aFinalizeRunWithGitHub(true);
         run.github.setReleases([aDraftRelease({ target_commitish: 'c'.repeat(40) })]);
         thrown = await run.run(decide()).catch(ex => ex);
     });

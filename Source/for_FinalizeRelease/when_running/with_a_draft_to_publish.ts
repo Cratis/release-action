@@ -18,7 +18,7 @@ describe.each([
     let result: Awaited<ReturnType<FinalizeRelease['run']>>;
 
     beforeEach(async () => {
-        run = aFinalizeRunWithGitHub(false);
+        run = aFinalizeRunWithGitHub(undefined, 255);
         const draft = aDraftRelease({ tag_name: tag, prerelease: isPrerelease, body: publishedNotes });
         run.github.setReleases([
             draft,
@@ -41,6 +41,7 @@ describe.each([
             owner: 'cratis',
             repo: 'release-action',
             release_id: 255,
+            tag_name: tag,
             draft: false,
             prerelease: isPrerelease,
             target_commitish: decidedSha,
@@ -53,7 +54,7 @@ describe.each([
     });
 
     it('should report that the draft was published', () => {
-        result.should.deep.equal({ version, tag, outcome: 'published-draft' });
+        result.should.deep.equal({ version, tag, outcome: 'published-draft', releaseId: 255 });
     });
 
     it('should close only the authorized issues the published release names', () => {

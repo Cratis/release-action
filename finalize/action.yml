@@ -14,11 +14,23 @@ inputs:
     required: false
     default: "true"
   draft:
-    description: "Create or reuse a draft without closing issues. Set to false to publish an existing matching draft or create a public release."
+    description: >-
+      Set to 'true' to create or reuse the single draft for the decided tag without closing issues; the draft's id is
+      the `release-id` output. Omitted or 'false' behaves as finalize did before drafts (v1.7.x): no draft lookup, the
+      public release is created. Cannot be combined with `release-id`.
     required: false
-    default: 'false'
+    default: ''
+  release-id:
+    description: >-
+      The `release-id` output of the draft step. Publishes exactly that release after verifying it is a draft for the
+      decided tag and commit; fails, without creating a release, if it is missing or does not match. A release that is
+      already published at the decided tag and commit reports 'already-released' and still closes authorized issues.
+    required: false
+    default: ''
 
 outputs:
+  release-id:
+    description: "The id of the draft created or reused with `draft: 'true'`, or the release published or recovered with `release-id`. Not set otherwise."
   version:
     description: "The decided version, or empty when the decision creates no release."
   tag:
@@ -26,7 +38,7 @@ outputs:
   outcome:
     description: >-
       'created' (a public release was created), 'draft-created' (a draft was created),
-      'draft-exists' (the matching draft was reused), 'published-draft' (the matching draft was published),
+      'draft-exists' (the matching draft was reused), 'published-draft' (the draft named by `release-id` was published),
       'already-released' (a release for the decided tag already points at the decided commit),
       'commit-already-released' (another release already points at the commit; the decided tag was not published),
       or 'not-requested' (the decision creates no release, e.g. pull-request prerelease, already-released, batched).
