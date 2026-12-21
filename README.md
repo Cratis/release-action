@@ -549,9 +549,37 @@ jobs:
 
 When a release must stay unpublished until its assets are ready, keep the decide job and workflow-wide concurrency
 above, and finalize twice with the same `release-decision`. The draft job hands the draft's `release-id` to the
-publish job, so the publish step can only publish the draft that was verified:
+publish job, so the publish step can only publish the draft that was verified. This is a complete workflow; the
+`decide` job is the one from the example above:
 
 ```yaml
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: read }
+    outputs:
+      should-publish: ${{ steps.release.outputs.should-publish }}
+      version: ${{ steps.release.outputs.version }}
+      release-decision: ${{ steps.release.outputs.release-decision }}
+    steps:
+      - id: release
+        uses: cratis/release-action@v1
+        with:
+          defer-release: 'true'
+
   draft:
     needs: decide
     if: needs.decide.outputs.should-publish == 'true'
@@ -567,7 +595,16 @@ publish job, so the publish step can only publish the draft that was verified:
           release-decision: ${{ needs.decide.outputs.release-decision }}
           draft: 'true'
 
-  # Jobs that upload, attest and verify the assets of release ${{ needs.draft.outputs.release-id }} go here.
+  verify-assets:
+    needs: [decide, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read }
+    env:
+      RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+    steps:
+      # Replace with the steps that upload, attest and verify the assets of the draft with this id.
+      - run: echo "Verify the assets of release $RELEASE_ID"
 
   publish:
     needs: [decide, draft, verify-assets]
@@ -593,27 +630,24 @@ publish job, so the publish step can only publish the draft that was verified:
           release-decision: ${{ needs.decide.outputs.release-decision }}
           release-id: ${{ needs.draft.outputs.release-id }}
 
-  # Deploys, announcements and the like run only when the supplied draft is public. With `release-id`, finalize
-  # reports `already-released` only for that same release already public at the decided tag and commit; every other
-  # case fails the publish job.
+  # Runs only when the draft with the supplied id is public. With `release-id`, `already-released` means that same
+  # release; any other result fails the publish job.
   announce:
     needs: [decide, publish]
     if: needs.publish.outputs.outcome == 'published-draft' || needs.publish.outputs.outcome == 'already-released'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      VERSION: ${{ needs.decide.outputs.version }}
     steps:
-      - run: echo "Release ${{ needs.decide.outputs.version }} is public"
+      # Replace with your deployment or announcement.
+      - run: echo "Release $VERSION is public"
 ```
 
 Action inputs cannot tell an absent input from an empty one, so finalize cannot reject `release-id: ''` itself; the
 guard step above is what keeps an empty id from selecting the non-draft path. An explicit `draft: 'false'` without
 `release-id` fails and points at the `release-id` input; omit `draft` to keep the behavior from before drafts existed.
-
-#### Repository tag rules
-
-Publishing by `release-id` creates the release's tag at the decided commit. The repository's tag rules (rulesets) must
-therefore allow the workflow's token to create that tag, and must not block tag updates or deletions for the
-recovery steps below. If a ruleset blocks updating or deleting tags, add a bypass for the account that performs the
-recovery, or lift the rule for the duration of it.
 
 1. Run `cratis/release-action/finalize` with `draft: 'true'` to create or reuse the draft. This does not close issues.
    It outputs the draft's `release-id`. If more than one draft exists for the tag (concurrent runs can leave
@@ -623,13 +657,11 @@ recovery, or lift the rule for the duration of it.
 3. Verify the assets and attestations. Use authenticated access to read the draft and its assets.
 4. Only after verification succeeds, run finalize again with `release-id` set to that output (and no `draft`) to
    publish exactly that release and close its authorized resolved issues. Before publishing, finalize fetches the
-   release by id and requires it to be a draft for the decided tag at the decided commit SHA, to appear in the
-   draft listing for that tag with the same tag and commit, and to be the only draft for that tag. Another published
-   release for the commit fails the run: the supplied draft was not published. Finalize reads the release by id again,
-   then creates the tag ref at that SHA without force (an existing tag is accepted only if it already resolves to that
-   commit) and publishes with only `draft`, `prerelease` and `make_latest`, leaving the draft's tag and target as
-   they are. After publishing it verifies the response and reads the tag back. If the draft was deleted or does not
-   match, finalize fails and never creates a public release in its place. `release-id` together with `draft: 'true'` is an input error.
+   release by id, requires it to be a draft for the decided tag at the decided commit SHA and the only draft for that tag; it then creates the
+   tag ref at that SHA without force (an existing tag is accepted only if it already resolves to that commit) and,
+   after publishing, reads the tag back. If the draft was deleted or does not match, or another release already
+   exists for the commit, finalize fails and never creates a public release in its place.
+   `release-id` together with `draft: 'true'` is an input error.
 
 A draft does not create its Git tag until publication. Check out the decided commit by SHA, not by tag, when
 building or verifying assets. Public download URLs and `releases/latest` do not see the draft before publication.
@@ -641,24 +673,42 @@ draft and rerun the workflow. If only the publish job failed, **re-run failed jo
 the release already published at the decided commit, reports `already-released`, and finishes closing the
 authorized issues. If the draft itself was deleted, rerun the whole workflow so a new decision and draft are made.
 
+#### Prerequisite: tag rules
+
+Protect release tags with a repository tag ruleset that blocks tag updates and deletions, and keep it enabled during
+normal operation: the `release-id` flow relies on a tag, once created, staying where it is. The workflow's token only
+needs to create tags. Recovery below needs a scoped bypass for the person doing it (a bypass actor limited to that
+ruleset, removed afterwards), never turning the ruleset off.
+
 #### Recovery
 
-A message ending in "needs manual attention" means the release is public, or may be, on the wrong tag or commit.
-Nothing is repaired automatically.
+A message saying a release "needs manual attention" does not tell you what is wrong, and the release may even be
+correct: the check that reported it can itself have failed. Nothing is repaired automatically. Verify first and
+change nothing until you have:
 
-**A public release is on the wrong tag or commit.**
+1. Take the release id and tag from the error message, and open the release (`gh api repos/{owner}/{repo}/releases/<release-id>`).
+   Note its `draft`, `tag_name` and `target_commitish`.
+2. Read the commit the remote tag points at: `gh api repos/{owner}/{repo}/git/ref/tags/<tag>`, resolving an annotated
+   tag to its commit. Compare it with the decided commit from the `decide` job.
+3. If the release has that exact id, is public, and its tag is at the decided commit, it is correct. Do nothing to
+   it; re-run the failed jobs so finalize finishes closing the authorized issues.
 
-1. Note the release's id, tag and commit from the error message.
-2. Mark the release as a draft again in the GitHub release page (edit it, then save as draft), or delete it if its
-   assets can be rebuilt. This keeps the assets of the draft when you edit rather than delete.
-3. Delete the tag if it points at the wrong commit: `git push --delete origin <tag>`.
-4. Rerun the whole workflow so a new decision and draft are made, or, to reuse the same draft, make sure the draft's
-   target is the decided commit SHA and rerun the publish job.
+**A public release is on the wrong tag or commit** (the release id is public, and its tag is not at the decided commit):
 
-**A failed publish left a tag claim behind.** The tag was created at the decided commit, but the release is still a
-draft. A rerun with the same `release-id` accepts the tag when it already points at the decided commit, so
-**re-run failed jobs** first. If the tag points at another commit, or you are abandoning the release, delete the tag
-with `git push --delete origin <tag>` and rerun the publish job.
+1. Turn the release back into a draft by editing it on the release page, keeping its assets. Delete it only if it is
+   wrong and its assets can be rebuilt; never delete a release that is correct.
+2. Delete the tag only after confirming that it points at the wrong commit, using the fully qualified ref so a
+   branch with the same name is untouched: `git push origin --delete refs/tags/<tag>`, or
+   `gh api -X DELETE repos/{owner}/{repo}/git/refs/tags/<tag>`. This needs the scoped ruleset bypass.
+3. Rerun the whole workflow so a new decision and draft are made, or, to reuse the same draft, confirm its target is
+   the decided commit SHA and rerun the publish job.
+
+**A failed publish left a tag behind** (the tag exists, and the release with the supplied id is still a draft):
+
+1. If the tag points at the decided commit, leave it and **re-run failed jobs**; the same `release-id` is accepted.
+2. If the tag points at another commit, or no release will use it, delete it as above with the fully qualified ref
+   (`git push origin --delete refs/tags/<tag>`), confirm first that no public release uses that tag, and rerun the
+   publish job.
 
 ### Finalize inputs
 

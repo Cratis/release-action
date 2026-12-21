@@ -13,6 +13,7 @@ describe('when publishing by release-id and another published release exists for
             aDraftRelease(),
             aDraftRelease({ id: 256, tag_name: 'v1.2.3', draft: false, target_commitish: decidedSha })
         ]);
+        run.tagAt({ type: 'commit', sha: decidedSha });
         thrown = await run.run(decide()).catch(ex => ex);
     });
 

@@ -40142,7 +40142,7 @@ class HandleRelease {
             throw new Error(`The draft listing for '${tag}' (tag '${listed.tag}', target '${listed.targetCommitish}') does not match release ${releaseId} (tag '${release.tag}', target '${release.targetCommitish}') - not publishing it.`);
         }
         this.rejectAmbiguousDrafts(tag, drafts);
-        if (await this._releases.existsForSha(targetCommitish, true)) {
+        if (await this._releases.existsForSha(targetCommitish, true, true)) {
             throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
         this._logger.info(`Publishing draft release '${tag}' (ID ${releaseId}).`);
@@ -40159,7 +40159,8 @@ class HandleRelease {
         if (release.tag !== tag) {
             throw new Error(`Release ${releaseId} is for tag '${release.tag}', not the decided tag '${tag}' - not publishing it.`);
         }
-        if (release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        // A published release's stored target proves nothing about its tag; recovery checks the tag itself.
+        if (release.draft && release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, release.targetCommitish, targetCommitish);
         }
         return release;
@@ -40733,8 +40734,8 @@ class Releases {
      * The commit a release points at. This action always creates releases with a commit, but a release created by
      * hand records the branch it was cut from - `main` - and only its tag says which commit that was.
      */
-    async commitOf(tag, targetCommitish) {
-        if (commitSha.test(targetCommitish))
+    async commitOf(tag, targetCommitish, byTag = false) {
+        if (!byTag && commitSha.test(targetCommitish))
             return targetCommitish;
         try {
             return await this.resolveReleaseTag(tag);
@@ -40767,14 +40768,14 @@ class Releases {
             throw ex;
         }
     }
-    async existsForSha(sha, publishedOnly = false) {
-        const existing = await this.findReleaseForSha(sha, publishedOnly);
+    async existsForSha(sha, publishedOnly = false, byTag = false) {
+        const existing = await this.findReleaseForSha(sha, publishedOnly, byTag);
         if (!existing)
             return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
-    async findReleaseForSha(sha, publishedOnly) {
+    async findReleaseForSha(sha, publishedOnly, byTag) {
         // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
         // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
@@ -40783,7 +40784,7 @@ class Releases {
             if (publishedOnly && release.draft)
                 continue;
             try {
-                const target = await this.targetForDuplicateCheck(release);
+                const target = await this.targetForDuplicateCheck(release, byTag);
                 if (target?.toLowerCase() === normalizedSha)
                     return release;
             }
@@ -40795,9 +40796,9 @@ class Releases {
             throw unresolved;
         return undefined;
     }
-    async targetForDuplicateCheck(release) {
+    async targetForDuplicateCheck(release, byTag) {
         try {
-            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            const target = await this.commitOf(release.tag_name, release.target_commitish, byTag);
             if (target === undefined && !release.draft) {
                 if (!this._missingTagRefs.has(release.tag_name))
                     throw new Error(unresolvedTagMessage(release.tag_name));

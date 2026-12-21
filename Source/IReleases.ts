@@ -52,9 +52,10 @@ export interface IReleases {
 
     /**
      * Whether a release already points at a commit. When publishing a draft, only published releases
-     * count as duplicates of that draft.
+     * count as duplicates of that draft. With `byTag`, the commit each release's tag resolves to is used instead of
+     * its stored target.
      */
-    existsForSha(sha: string, publishedOnly?: boolean): Promise<boolean>;
+    existsForSha(sha: string, publishedOnly?: boolean, byTag?: boolean): Promise<boolean>;
 
     /**
      * The single published (non-draft, non-prerelease) release targeting the commit, or undefined when there

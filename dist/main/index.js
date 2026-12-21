@@ -41111,8 +41111,8 @@ class Releases {
      * The commit a release points at. This action always creates releases with a commit, but a release created by
      * hand records the branch it was cut from - `main` - and only its tag says which commit that was.
      */
-    async commitOf(tag, targetCommitish) {
-        if (commitSha.test(targetCommitish))
+    async commitOf(tag, targetCommitish, byTag = false) {
+        if (!byTag && commitSha.test(targetCommitish))
             return targetCommitish;
         try {
             return await this.resolveReleaseTag(tag);
@@ -41145,14 +41145,14 @@ class Releases {
             throw ex;
         }
     }
-    async existsForSha(sha, publishedOnly = false) {
-        const existing = await this.findReleaseForSha(sha, publishedOnly);
+    async existsForSha(sha, publishedOnly = false, byTag = false) {
+        const existing = await this.findReleaseForSha(sha, publishedOnly, byTag);
         if (!existing)
             return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
-    async findReleaseForSha(sha, publishedOnly) {
+    async findReleaseForSha(sha, publishedOnly, byTag) {
         // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
         // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
@@ -41161,7 +41161,7 @@ class Releases {
             if (publishedOnly && release.draft)
                 continue;
             try {
-                const target = await this.targetForDuplicateCheck(release);
+                const target = await this.targetForDuplicateCheck(release, byTag);
                 if (target?.toLowerCase() === normalizedSha)
                     return release;
             }
@@ -41173,9 +41173,9 @@ class Releases {
             throw unresolved;
         return undefined;
     }
-    async targetForDuplicateCheck(release) {
+    async targetForDuplicateCheck(release, byTag) {
         try {
-            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            const target = await this.commitOf(release.tag_name, release.target_commitish, byTag);
             if (target === undefined && !release.draft) {
                 if (!this._missingTagRefs.has(release.tag_name))
                     throw new Error(unresolvedTagMessage(release.tag_name));

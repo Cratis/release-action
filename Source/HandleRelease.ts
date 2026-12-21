@@ -152,7 +152,7 @@ export class HandleRelease {
         }
         this.rejectAmbiguousDrafts(tag, drafts);
 
-        if (await this._releases.existsForSha(targetCommitish, true)) {
+        if (await this._releases.existsForSha(targetCommitish, true, true)) {
             throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
 
@@ -173,7 +173,8 @@ export class HandleRelease {
             throw new Error(`Release ${releaseId} is for tag '${release.tag}', not the decided tag '${tag}' - not publishing it.`);
         }
 
-        if (release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        // A published release's stored target proves nothing about its tag; recovery checks the tag itself.
+        if (release.draft && release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, release.targetCommitish, targetCommitish);
         }
 

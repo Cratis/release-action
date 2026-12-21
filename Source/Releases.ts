@@ -190,8 +190,8 @@ export class Releases implements IReleases {
      * The commit a release points at. This action always creates releases with a commit, but a release created by
      * hand records the branch it was cut from - `main` - and only its tag says which commit that was.
      */
-    private async commitOf(tag: string, targetCommitish: string): Promise<string | undefined> {
-        if (commitSha.test(targetCommitish)) return targetCommitish;
+    private async commitOf(tag: string, targetCommitish: string, byTag = false): Promise<string | undefined> {
+        if (!byTag && commitSha.test(targetCommitish)) return targetCommitish;
 
         try {
             return await this.resolveReleaseTag(tag);
@@ -224,14 +224,14 @@ export class Releases implements IReleases {
         }
     }
 
-    async existsForSha(sha: string, publishedOnly = false): Promise<boolean> {
-        const existing = await this.findReleaseForSha(sha, publishedOnly);
+    async existsForSha(sha: string, publishedOnly = false, byTag = false): Promise<boolean> {
+        const existing = await this.findReleaseForSha(sha, publishedOnly, byTag);
         if (!existing) return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
 
-    private async findReleaseForSha(sha: string, publishedOnly: boolean): Promise<ExistingRelease | undefined> {
+    private async findReleaseForSha(sha: string, publishedOnly: boolean, byTag: boolean): Promise<ExistingRelease | undefined> {
         // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
         // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
@@ -239,7 +239,7 @@ export class Releases implements IReleases {
         for await (const release of this.listedReleases()) {
             if (publishedOnly && release.draft) continue;
             try {
-                const target = await this.targetForDuplicateCheck(release);
+                const target = await this.targetForDuplicateCheck(release, byTag);
                 if (target?.toLowerCase() === normalizedSha) return release;
             } catch (cause) {
                 unresolved ??= new Error(`Could not resolve ${releaseLabel(release)} to a commit. Its target '${release.target_commitish}' could already point at '${sha}'.`, { cause });
@@ -249,9 +249,9 @@ export class Releases implements IReleases {
         return undefined;
     }
 
-    private async targetForDuplicateCheck(release: ExistingRelease): Promise<string | undefined> {
+    private async targetForDuplicateCheck(release: ExistingRelease, byTag: boolean): Promise<string | undefined> {
         try {
-            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            const target = await this.commitOf(release.tag_name, release.target_commitish, byTag);
             if (target === undefined && !release.draft) {
                 if (!this._missingTagRefs.has(release.tag_name)) throw new Error(unresolvedTagMessage(release.tag_name));
                 this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);

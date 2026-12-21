@@ -1,6 +1,6 @@
 import { beforeEach, describe, it } from 'vitest';
 
-import { decide } from '../given/a_finalize_run';
+import { decide, decidedSha } from '../given/a_finalize_run';
 import { aDraftRelease, aFinalizeRunWithGitHub } from '../given/a_finalize_run_with_github';
 
 describe.each([
@@ -46,8 +46,12 @@ describe.each([
     beforeEach(async () => {
         run = aFinalizeRunWithGitHub(undefined, 255);
         run.github.setReleases([aDraftRelease()]);
-        if (changed) run.github.getRelease.onThirdCall().resolves({ data: changed });
-        else run.github.getRelease.onThirdCall().rejects(Object.assign(new Error('Not found'), { status: 404 }));
+        run.github.createRef.callsFake(() => {
+            run.tagAt({ type: 'commit', sha: decidedSha });
+            if (changed) run.github.getRelease.resolves({ data: changed });
+            else run.github.getRelease.rejects(Object.assign(new Error('Not found'), { status: 404 }));
+            return Promise.resolve({ data: {} });
+        });
         thrown = await run.run(decide()).catch(ex => ex);
     });
 
