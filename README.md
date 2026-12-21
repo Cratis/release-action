@@ -579,6 +579,9 @@ jobs:
         uses: cratis/release-action@v1
         with:
           defer-release: 'true'
+      # Without this, a forgotten label or a failed decision would skip every job below and the workflow would pass.
+      - if: contains(fromJSON('["no-label","error"]'), steps.release.outputs.reason)
+        run: exit 1
 
   draft:
     needs: decide
@@ -690,22 +693,27 @@ change nothing until you have:
    Note its `draft`, `tag_name` and `target_commitish`.
 2. Read the commit the remote tag points at: `gh api repos/{owner}/{repo}/git/ref/tags/<tag>`, resolving an annotated
    tag to its commit. Compare it with the decided commit from the `decide` job.
-3. If the release has that exact id, is public, and its tag is at the decided commit, it is correct. Do nothing to
-   it; re-run the failed jobs so finalize finishes closing the authorized issues.
+3. Compare all three with the release decision: the release id must be the one the draft job produced, its
+   `tag_name` must be the decided tag, and that tag must point at the decided commit. If the release with that id is
+   public and all three match, it is correct. Do nothing to it; re-run the failed jobs so finalize finishes closing
+   the authorized issues. A public release at the decided commit but under another tag is not correct.
 
-**A public release is on the wrong tag or commit** (the release id is public, and its tag is not at the decided commit):
+**A public release is on the wrong tag or commit** (the release id is public, and its tag is not the decided tag or
+does not point at the decided commit):
 
 1. Turn the release back into a draft by editing it on the release page, keeping its assets. Delete it only if it is
    wrong and its assets can be rebuilt; never delete a release that is correct.
 2. Delete the tag only after confirming that it points at the wrong commit, using the fully qualified ref so a
    branch with the same name is untouched: `git push origin --delete refs/tags/<tag>`, or
    `gh api -X DELETE repos/{owner}/{repo}/git/refs/tags/<tag>`. This needs the scoped ruleset bypass.
-3. Rerun the whole workflow so a new decision and draft are made, or, to reuse the same draft, confirm its target is
-   the decided commit SHA and rerun the publish job.
+3. Rerun the whole workflow so a new decision and draft are made. To reuse the same draft instead, first confirm
+   that its `tag_name` is the decided tag and its `target_commitish` is the decided commit SHA (edit the draft if
+   not), then rerun the publish job; finalize rejects a draft whose tag or target does not match the decision.
 
 **A failed publish left a tag behind** (the tag exists, and the release with the supplied id is still a draft):
 
-1. If the tag points at the decided commit, leave it and **re-run failed jobs**; the same `release-id` is accepted.
+1. If the tag points at the decided commit and the draft's `tag_name` and `target_commitish` are the decided tag and
+   commit SHA, leave both and **re-run failed jobs**; the same `release-id` is accepted.
 2. If the tag points at another commit, or no release will use it, delete it as above with the fully qualified ref
    (`git push origin --delete refs/tags/<tag>`), confirm first that no public release uses that tag, and rerun the
    publish job.
