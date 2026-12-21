@@ -344,23 +344,44 @@ export class Releases implements IReleases {
                 target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
-            if (data.id !== draft.id || data.tag_name !== draft.tag || data.draft !== false) {
-                throw new Error(`Publishing release ${draft.id} for '${draft.tag}' returned release ${data.id} with tag '${data.tag_name}' (draft: ${data.draft}). Release ${draft.id} may now be PUBLIC and needs manual attention.`);
-            }
+            Releases.ensurePublishedAsDecided(draft, data);
             body = data.body ?? '';
         } catch (ex) {
             if ((ex as { status?: number }).status === 403) await this.explainForbidden(draft.targetCommitish, ex);
             throw ex;
         }
 
-        // Publishing used whatever the tag was by then. Success is only reported once the ref is read back.
-        try {
-            await this.ensureTagMatches(draft, true);
-        } catch (ex) {
-            const tagged = await this.tagTargetOf(draft.tag).catch(() => undefined);
-            throw new Error(`Release ${draft.id} is now PUBLIC with tag '${draft.tag}' at ${tagged ?? 'no commit'}, not the decided ${draft.targetCommitish}, so it needs manual attention: ${(ex as Error).message}`, { cause: ex });
-        }
+        await this.ensurePublishedTagMatches(draft);
         return body;
+    }
+
+    /** The publish response must describe the decided release; each mismatch says what is known about the release. */
+    private static ensurePublishedAsDecided(draft: ReleaseDraft, data: { id: number; tag_name: string; draft: boolean }): void {
+        if (data.id !== draft.id) {
+            throw new Error(`Publishing release ${draft.id} for '${draft.tag}' returned another release (${data.id}, tag '${data.tag_name}', draft: ${data.draft}). Whether release ${draft.id} is now PUBLIC is unknown, so it needs manual attention.`);
+        }
+        if (data.draft !== false) {
+            throw new Error(`Publishing release ${draft.id} for '${draft.tag}' returned it still as a draft, so it was not published and needs manual attention.`);
+        }
+        if (data.tag_name !== draft.tag) {
+            throw new Error(`Release ${draft.id} is now PUBLIC under tag '${data.tag_name}' instead of the decided '${draft.tag}', so it needs manual attention.`);
+        }
+    }
+
+    /** Publishing used whatever the tag was by then. Success is only reported once the ref is read back. */
+    private async ensurePublishedTagMatches(draft: ReleaseDraft): Promise<void> {
+        let tagged: string | undefined;
+        try {
+            tagged = await this.tagTargetOf(draft.tag);
+        } catch (ex) {
+            throw new Error(`Release ${draft.id} is now PUBLIC with tag '${draft.tag}', but the tag could not be read back to confirm it points at the decided ${draft.targetCommitish}, so it needs manual attention: ${(ex as Error).message}`, { cause: ex });
+        }
+        if (tagged === undefined) {
+            throw new Error(`Release ${draft.id} is now PUBLIC, but its tag '${draft.tag}' does not exist, so it needs manual attention.`);
+        }
+        if (tagged.toLowerCase() !== draft.targetCommitish.toLowerCase()) {
+            throw new Error(`Release ${draft.id} is now PUBLIC with tag '${draft.tag}' at ${tagged}, not the decided ${draft.targetCommitish}, so it needs manual attention.`, { cause: new VersionClaimedByAnotherCommit(draft.tag, tagged, draft.targetCommitish) });
+        }
     }
 
     /**
@@ -383,11 +404,18 @@ export class Releases implements IReleases {
         await this.ensureTagMatches({ tag, targetCommitish }, true);
     }
 
-    /** A 422 can be refused for many reasons; only the 'Reference already exists' conflict means the tag is there. */
+    /**
+     * A 422 can be refused for many reasons; only GitHub's exact 'Reference already exists' conflict means the tag
+     * is there. Octokit may append the documentation URL to the error message; nothing else is accepted.
+     */
     private static isReferenceAlreadyExists(ex: unknown): boolean {
         const { message, response } = ex as { message?: string; response?: { data?: { message?: string; errors?: { message?: string }[] } } };
-        const messages = [message, response?.data?.message, ...(response?.data?.errors ?? []).map(error => error.message)];
-        return messages.some(text => /reference already exists/i.test(text ?? ''));
+        const conflict = 'Reference already exists';
+        const data = response?.data;
+        if (data !== undefined) {
+            return data.message?.trim() === conflict || (data.errors ?? []).some(error => error.message?.trim() === conflict);
+        }
+        return /^Reference already exists(?: - https:\/\/\S+)?$/.test((message ?? '').trim());
     }
 
     private async ensureTagMatches({ tag, targetCommitish }: Pick<Release, 'tag' | 'targetCommitish'>, mustExist = false): Promise<void> {
