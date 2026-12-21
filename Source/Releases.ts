@@ -330,6 +330,7 @@ export class Releases implements IReleases {
         const { owner, repo } = this._context.repo;
         const makeLatest = await this.makeLatestFor({ tag: draft.tag, isPrerelease }, 'publishing');
 
+        await this.ensureStillDraft(draft);
         await this.claimTag(draft);
 
         let body: string;
@@ -338,10 +339,8 @@ export class Releases implements IReleases {
                 owner,
                 repo,
                 release_id: draft.id,
-                tag_name: draft.tag,
                 draft: false,
                 prerelease: isPrerelease,
-                target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
             Releases.ensurePublishedAsDecided(draft, data);
@@ -353,6 +352,17 @@ export class Releases implements IReleases {
 
         await this.ensurePublishedTagMatches(draft);
         return body;
+    }
+
+    /** Publishing changes nothing about the tag or target, so the release must still be the draft that was verified. */
+    private async ensureStillDraft(draft: ReleaseDraft): Promise<void> {
+        const current = await this.releaseById(draft.id);
+        if (!current) throw new Error(`Release ${draft.id} was not found when about to publish it - not publishing '${draft.tag}'.`);
+        if (!current.draft) throw new Error(`Release ${draft.id} is no longer a draft - not publishing '${draft.tag}'.`);
+        if (current.tag !== draft.tag) throw new Error(`Release ${draft.id} is for tag '${current.tag}', not the decided tag '${draft.tag}' - not publishing it.`);
+        if (current.targetCommitish.toLowerCase() !== draft.targetCommitish.toLowerCase()) {
+            throw new VersionClaimedByAnotherCommit(draft.tag, current.targetCommitish, draft.targetCommitish);
+        }
     }
 
     /** The publish response must describe the decided release; each mismatch says what is known about the release. */

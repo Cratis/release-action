@@ -4,9 +4,8 @@ import { FinalizeRelease } from '../../FinalizeRelease';
 import { decide } from '../given/a_finalize_run';
 import { aDraftRelease, aFinalizeRunWithGitHub } from '../given/a_finalize_run_with_github';
 
-// Finalize before the draft input existed went straight to release creation (v1.7.x); omitting the input or
-// setting it to false must keep that, whatever drafts the repository holds.
-describe.each([undefined, false])('when finalizing with draft: %s and a matching draft is present', draft => {
+// Finalize before the draft input existed went straight to release creation (v1.7.x); omitting the input must keep that, whatever drafts the repository holds.
+describe.each([undefined])('when finalizing with draft: %s and a matching draft is present', draft => {
     let run: ReturnType<typeof aFinalizeRunWithGitHub>;
     let result: Awaited<ReturnType<FinalizeRelease['run']>>;
 
@@ -33,7 +32,7 @@ describe.each([undefined, false])('when finalizing with draft: %s and a matching
     });
 });
 
-describe.each([undefined, false])('when finalizing with draft: %s and a draft only for another tag is present', draft => {
+describe.each([undefined])('when finalizing with draft: %s and a draft only for another tag is present', draft => {
     let run: ReturnType<typeof aFinalizeRunWithGitHub>;
     let result: Awaited<ReturnType<FinalizeRelease['run']>>;
 

@@ -43,7 +43,8 @@ export interface IReleases {
     releaseById(id: number): Promise<ReleaseSummary | undefined>;
 
     /**
-     * Publishes a draft in place and returns its published notes. The tag is first claimed at the draft's
+     * Publishes a draft in place and returns its published notes. The release is first re-read by id and must still
+     * be a draft for the draft's tag and commit, and the publish request sends neither tag nor target. The tag is claimed at the draft's
      * commit without force, and read back afterwards: `VersionClaimedByAnotherCommit` is thrown when the tag
      * is, or has become, another commit's - before publishing in the first case, after in the second.
      */

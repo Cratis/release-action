@@ -574,6 +574,8 @@ publish job, so the publish step can only publish the draft that was verified:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { contents: write, issues: write }
+    outputs:
+      outcome: ${{ steps.publish.outputs.outcome }}
     steps:
       # An empty release-id must never reach finalize: it would be read as absent and fall back to creating a
       # public release without the verified assets.
@@ -585,14 +587,33 @@ publish job, so the publish step can only publish the draft that was verified:
             echo "::error::The draft job produced no release-id; refusing to publish."
             exit 1
           fi
-      - uses: cratis/release-action/finalize@v1
+      - id: publish
+        uses: cratis/release-action/finalize@v1
         with:
           release-decision: ${{ needs.decide.outputs.release-decision }}
           release-id: ${{ needs.draft.outputs.release-id }}
+
+  # Deploys, announcements and the like run only when the supplied draft is public. With `release-id`, finalize
+  # reports `already-released` only for that same release already public at the decided tag and commit; every other
+  # case fails the publish job.
+  announce:
+    needs: [decide, publish]
+    if: needs.publish.outputs.outcome == 'published-draft' || needs.publish.outputs.outcome == 'already-released'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Release ${{ needs.decide.outputs.version }} is public"
 ```
 
 Action inputs cannot tell an absent input from an empty one, so finalize cannot reject `release-id: ''` itself; the
-guard step above is what keeps an empty id from selecting the non-draft path.
+guard step above is what keeps an empty id from selecting the non-draft path. An explicit `draft: 'false'` without
+`release-id` fails and points at the `release-id` input; omit `draft` to keep the behavior from before drafts existed.
+
+#### Repository tag rules
+
+Publishing by `release-id` creates the release's tag at the decided commit. The repository's tag rules (rulesets) must
+therefore allow the workflow's token to create that tag, and must not block tag updates or deletions for the
+recovery steps below. If a ruleset blocks updating or deleting tags, add a bypass for the account that performs the
+recovery, or lift the rule for the duration of it.
 
 1. Run `cratis/release-action/finalize` with `draft: 'true'` to create or reuse the draft. This does not close issues.
    It outputs the draft's `release-id`. If more than one draft exists for the tag (concurrent runs can leave
@@ -602,10 +623,13 @@ guard step above is what keeps an empty id from selecting the non-draft path.
 3. Verify the assets and attestations. Use authenticated access to read the draft and its assets.
 4. Only after verification succeeds, run finalize again with `release-id` set to that output (and no `draft`) to
    publish exactly that release and close its authorized resolved issues. Before publishing, finalize fetches the
-   release by id, requires it to be a draft for the decided tag at the decided commit SHA and the only draft for that tag; it then creates the
-   tag ref at that SHA without force (an existing tag is accepted only if it already resolves to that commit) and,
-   after publishing, reads the tag back. If the draft was deleted or does not match, finalize fails and never
-   creates a public release in its place. `release-id` together with `draft: 'true'` is an input error.
+   release by id and requires it to be a draft for the decided tag at the decided commit SHA, to appear in the
+   draft listing for that tag with the same tag and commit, and to be the only draft for that tag. Another published
+   release for the commit fails the run: the supplied draft was not published. Finalize reads the release by id again,
+   then creates the tag ref at that SHA without force (an existing tag is accepted only if it already resolves to that
+   commit) and publishes with only `draft`, `prerelease` and `make_latest`, leaving the draft's tag and target as
+   they are. After publishing it verifies the response and reads the tag back. If the draft was deleted or does not
+   match, finalize fails and never creates a public release in its place. `release-id` together with `draft: 'true'` is an input error.
 
 A draft does not create its Git tag until publication. Check out the decided commit by SHA, not by tag, when
 building or verifying assets. Public download URLs and `releases/latest` do not see the draft before publication.
@@ -617,6 +641,25 @@ draft and rerun the workflow. If only the publish job failed, **re-run failed jo
 the release already published at the decided commit, reports `already-released`, and finishes closing the
 authorized issues. If the draft itself was deleted, rerun the whole workflow so a new decision and draft are made.
 
+#### Recovery
+
+A message ending in "needs manual attention" means the release is public, or may be, on the wrong tag or commit.
+Nothing is repaired automatically.
+
+**A public release is on the wrong tag or commit.**
+
+1. Note the release's id, tag and commit from the error message.
+2. Mark the release as a draft again in the GitHub release page (edit it, then save as draft), or delete it if its
+   assets can be rebuilt. This keeps the assets of the draft when you edit rather than delete.
+3. Delete the tag if it points at the wrong commit: `git push --delete origin <tag>`.
+4. Rerun the whole workflow so a new decision and draft are made, or, to reuse the same draft, make sure the draft's
+   target is the decided commit SHA and rerun the publish job.
+
+**A failed publish left a tag claim behind.** The tag was created at the decided commit, but the release is still a
+draft. A rerun with the same `release-id` accepts the tag when it already points at the decided commit, so
+**re-run failed jobs** first. If the tag points at another commit, or you are abandoning the release, delete the tag
+with `git push --delete origin <tag>` and rerun the publish job.
+
 ### Finalize inputs
 
 | Input | Description | Default |
@@ -624,8 +667,8 @@ authorized issues. If the draft itself was deleted, rerun the whole workflow so 
 | release-decision | Required. Pass the output from the decide job unchanged. | - |
 | github-token | Token with `contents: write` and, if closing resolved issues, `issues: write`. | Workflow `GITHUB_TOKEN` |
 | close-resolved-issues | Whether to close resolved issues authorized by the decide job. | `true` |
-| draft | `true` creates or reuses the single draft for the tag without closing issues and outputs its `release-id`. Omitted or `false` behaves as finalize did before drafts existed (v1.7.x): no draft is looked up or published, and the public release is created. Cannot be combined with `release-id`. | empty |
-| release-id | The `release-id` output of the draft step. Publishes exactly that release after verifying it is a draft for the decided tag and commit; fails without creating a release if it is missing or does not match. | empty |
+| draft | `true` creates or reuses the single draft for the tag without closing issues and outputs its `release-id`. Omitted behaves as finalize did before drafts existed (v1.7.x): no draft is looked up or published, and the public release is created. An explicit `false` fails unless `release-id` is set; use `release-id` to publish a draft. Cannot be combined with `release-id` when `true`. | empty |
+| release-id | The `release-id` output of the draft step. Publishes exactly that release after verifying it is a draft for the decided tag and commit; fails without creating a release if it is missing or does not match. Required when `draft` is `'false'`. | empty |
 
 Contract note: the finalize inputs are a published contract of this action. The prior manifest is
 `finalize/action.yml` at v1.7.1 (no `draft` or `release-id` input) as amended by v1.8.0 (`draft` defaulting to
@@ -640,7 +683,7 @@ the action contract; the specs under `Source/for_FinalizeRelease` are its execut
 | version | Decided version, or empty if no release was requested. |
 | tag | Decided tag, or empty if no release was requested. |
 | release-id | The id of the draft created or reused with `draft: 'true'`, or of the release published or recovered with `release-id`. Not set otherwise. |
-| outcome | `created`, `draft-created`, `draft-exists` (a draft for the tag and commit was reused), `published-draft` (the draft named by `release-id` was published), `already-released` (the tag already releases the decided commit), `commit-already-released` (another release covers the commit; the decided tag was not published), or `not-requested`. |
+| outcome | `created`, `draft-created`, `draft-exists` (a draft for the tag and commit was reused), `published-draft` (the draft named by `release-id` was published), `already-released` (the tag already releases the decided commit; with `release-id` it means the supplied release itself is already public at the decided tag and commit), `commit-already-released` (another release covers the commit; the decided tag was not published; never reported with `release-id`, which fails instead), or `not-requested`. |
 
 The payload is opaque (base64-encoded gzip; inspect it with `base64 -d | gunzip`) and capped at 100,000 characters.
 Finalize fails without creating anything if the payload is missing, malformed, from another repository, or of an

@@ -4,9 +4,9 @@ import { FinalizeRelease } from '../../FinalizeRelease';
 import { decide, decidedSha } from '../given/a_finalize_run';
 import { aDraftRelease, aFinalizeRunWithGitHub } from '../given/a_finalize_run_with_github';
 
-// A branch-targeted draft is ignored only on the legacy path; the explicit draft paths treat it as ambiguity.
+// A branch-targeted draft is ignored only on the legacy path (draft omitted); the explicit draft paths treat it as ambiguity.
 describe.each([
-    [false, 'created']
+    [undefined, 'created']
 ] as const)('when finalizing with draft: %s and a draft targeting a branch', (draft, outcome) => {
     let run: ReturnType<typeof aFinalizeRunWithGitHub>;
     let result: Awaited<ReturnType<FinalizeRelease['run']>>;
@@ -20,7 +20,7 @@ describe.each([
     it('should create a release at the decided commit in the requested mode', () => {
         const [release] = run.github.createRelease.firstCall.args;
         release.should.deep.include({ tag_name: 'v1.2.4', target_commitish: decidedSha });
-        (release.draft ?? false).should.equal(draft);
+        (release.draft ?? false).should.be.false;
     });
 
     it('should not change the branch-targeted draft', () => {

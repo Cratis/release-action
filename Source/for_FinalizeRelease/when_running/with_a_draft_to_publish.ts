@@ -36,15 +36,13 @@ describe.each([
         })));
     });
 
-    it('should publish the draft in place without replacing its notes or assets', () => {
+    it('should publish the draft in place without replacing its notes, assets, tag or target', () => {
         run.github.updateRelease.firstCall.args[0].should.deep.equal({
             owner: 'cratis',
             repo: 'release-action',
             release_id: 255,
-            tag_name: tag,
             draft: false,
             prerelease: isPrerelease,
-            target_commitish: decidedSha,
             ...(makeLatest ? { make_latest: makeLatest } : {})
         });
     });
