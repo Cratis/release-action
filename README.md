@@ -662,9 +662,10 @@ guard step above is what keeps an empty id from selecting the non-draft path. An
    publish exactly that release and close its authorized resolved issues. Before publishing, finalize fetches the
    release by id, requires it to be a draft for the decided tag at the decided commit SHA and the only draft for that tag; it then creates the
    tag ref at that SHA without force (an existing tag is accepted only if it already resolves to that commit) and,
-   after publishing, reads the tag back. If the draft was deleted or does not match, or another release already
-   exists for the commit, finalize fails and never creates a public release in its place.
-   `release-id` together with `draft: 'true'` is an input error.
+   after publishing, reads the tag back. If the draft was deleted or does not match, or another draft or published
+   release points at the commit under any tag, finalize fails and never creates a public release in its place.
+   A competing draft with no release tag is checked against its stored target. If that target cannot be resolved
+   to a commit, finalize fails. `release-id` together with `draft: 'true'` is an input error.
 
 A draft does not create its Git tag until publication. Check out the decided commit by SHA, not by tag, when
 building or verifying assets. Public download URLs and `releases/latest` do not see the draft before publication.

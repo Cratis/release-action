@@ -152,7 +152,7 @@ export class HandleRelease {
         }
         this.rejectAmbiguousDrafts(tag, drafts);
 
-        if (await this._releases.existsForSha(targetCommitish, true, true)) {
+        if (await this._releases.existsForSha(targetCommitish, false, true, releaseId)) {
             throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
 
