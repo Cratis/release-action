@@ -47,8 +47,8 @@ describe('when a tag is moved to another commit while the draft is being publish
         thrown = await run.run(decide()).catch(ex => ex);
     });
 
-    it('should fail rather than report success', () => {
-        (thrown instanceof VersionClaimedByAnotherCommit).should.be.true;
+    it('should fail saying the published release has the wrong tag', () => {
+        (thrown as Error).message.should.include('255').and.include('PUBLIC').and.include('c'.repeat(40));
     });
 
     it('should not close any issues', () => {
@@ -122,5 +122,54 @@ describe('when claiming the tag is refused for a reason other than the tag exist
 
     it('should not publish', () => {
         run.github.updateRelease.called.should.be.false;
+    });
+});
+
+describe('when claiming the tag is refused for another reason while the tag is already at the decided commit', () => {
+    let run: ReturnType<typeof aFinalizeRunWithGitHub>;
+    let thrown: unknown;
+    const refusal = Object.assign(new Error('Validation Failed'), { status: 422 });
+
+    beforeEach(async () => {
+        run = aFinalizeRunWithGitHub(undefined, 255);
+        run.github.setReleases([aDraftRelease()]);
+        run.tagAt({ type: 'commit', sha: decidedSha });
+        run.github.createRef.rejects(refusal);
+        thrown = await run.run(decide()).catch(ex => ex);
+    });
+
+    it('should fail with the refusal rather than accept the existing tag', () => {
+        (thrown === refusal).should.be.true;
+    });
+
+    it('should not publish', () => {
+        run.github.updateRelease.called.should.be.false;
+    });
+});
+
+describe('when the publish response does not describe the decided release', () => {
+    describe.each([
+        ['another id', { id: 999 }],
+        ['another tag', { tag_name: 'v9.9.9' }],
+        ['still a draft', { draft: true }]
+    ])('with %s', (_, response) => {
+        let run: ReturnType<typeof aFinalizeRunWithGitHub>;
+        let thrown: Error;
+
+        beforeEach(async () => {
+            run = aFinalizeRunWithGitHub(undefined, 255);
+            const draft = aDraftRelease();
+            run.github.setReleases([draft]);
+            run.github.updateRelease.resolves({ data: { ...draft, draft: false, ...response } });
+            thrown = await run.run(decide()).catch(ex => ex);
+        });
+
+        it('should fail saying the release needs manual attention', () => {
+            thrown.message.should.include('255').and.include('v1.2.4').and.include('PUBLIC');
+        });
+
+        it('should not close any issues', () => {
+            run.issues.close.called.should.be.false;
+        });
     });
 });

@@ -575,21 +575,34 @@ publish job, so the publish step can only publish the draft that was verified:
     timeout-minutes: 5
     permissions: { contents: write, issues: write }
     steps:
+      # An empty release-id must never reach finalize: it would be read as absent and fall back to creating a
+      # public release without the verified assets.
+      - name: Require the draft release id
+        env:
+          RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+        run: |
+          if [ -z "$RELEASE_ID" ]; then
+            echo "::error::The draft job produced no release-id; refusing to publish."
+            exit 1
+          fi
       - uses: cratis/release-action/finalize@v1
         with:
           release-decision: ${{ needs.decide.outputs.release-decision }}
           release-id: ${{ needs.draft.outputs.release-id }}
 ```
 
+Action inputs cannot tell an absent input from an empty one, so finalize cannot reject `release-id: ''` itself; the
+guard step above is what keeps an empty id from selecting the non-draft path.
+
 1. Run `cratis/release-action/finalize` with `draft: 'true'` to create or reuse the draft. This does not close issues.
    It outputs the draft's `release-id`. If more than one draft exists for the tag (concurrent runs can leave
-   several), it fails naming their ids; delete all but the draft that will hold the verified assets and rerun.
+   several, including ones that target a branch), it fails naming their ids; delete all but the draft that will hold the verified assets and rerun.
 2. Upload the assets and attest them while the release is still a draft. Use the authenticated GitHub API
    to upload by the `release-id` output.
 3. Verify the assets and attestations. Use authenticated access to read the draft and its assets.
 4. Only after verification succeeds, run finalize again with `release-id` set to that output (and no `draft`) to
    publish exactly that release and close its authorized resolved issues. Before publishing, finalize fetches the
-   release by id and requires it to be a draft for the decided tag at the decided commit SHA; it then creates the
+   release by id, requires it to be a draft for the decided tag at the decided commit SHA and the only draft for that tag; it then creates the
    tag ref at that SHA without force (an existing tag is accepted only if it already resolves to that commit) and,
    after publishing, reads the tag back. If the draft was deleted or does not match, finalize fails and never
    creates a public release in its place. `release-id` together with `draft: 'true'` is an input error.

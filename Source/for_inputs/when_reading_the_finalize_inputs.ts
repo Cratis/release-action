@@ -20,7 +20,7 @@ describe('when reading the finalize inputs', () => {
         });
     });
 
-    describe.each(['abc', '0', '-3', '1.5'])('with release-id %s', releaseId => {
+    describe.each(['abc', '0', '-3', '1.5', '9007199254740993'])('with release-id %s', releaseId => {
         it('should reject it', () => {
             vi.stubEnv('INPUT_RELEASE-ID', releaseId);
             (() => readFinalizeOptions()).should.throw(/release-id/);

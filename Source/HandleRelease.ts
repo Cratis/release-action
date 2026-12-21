@@ -134,6 +134,9 @@ export class HandleRelease {
         const release = await this.verifiedRelease(tag, targetCommitish, releaseId);
         if (!release.draft) return this.recoverPublishedRelease(decision, targetCommitish, releaseId);
 
+        const drafts = await this._releases.draftsFor(tag);
+        this.rejectAmbiguousDrafts(tag, drafts.some(draft => draft.id === releaseId) ? drafts : [...drafts, { id: releaseId, tag, targetCommitish }]);
+
         if (await this._releases.existsForSha(targetCommitish, true)) {
             this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
             return { outcome: 'commit-already-released', releaseId };
@@ -181,22 +184,26 @@ export class HandleRelease {
     }
 
     private async matchingDraftFor(tag: string, targetCommitish: string): Promise<ReleaseDraft | undefined> {
-        const drafts = (await this._releases.draftsFor(tag)).filter(draft => {
-            if (/^[0-9a-f]{40}$/i.test(draft.targetCommitish)) return true;
-            this._logger.warn(`Ignoring draft release '${tag}' (ID ${draft.id}): target '${draft.targetCommitish}' is not a full commit SHA.`);
-            return false;
-        });
-
-        // Concurrent runs can each create a draft. Which one holds the verified assets cannot be told from here.
-        if (drafts.length > 1) {
-            throw new Error(`Found ${drafts.length} draft releases for '${tag}' (IDs ${drafts.map(draft => draft.id).join(', ')}). Delete the extra drafts, keeping the one with the verified assets, and run again.`);
-        }
+        // Every same-tag draft counts, including ones targeting a branch: any of them may hold the verified assets.
+        const drafts = await this._releases.draftsFor(tag);
+        this.rejectAmbiguousDrafts(tag, drafts);
 
         const [draft] = drafts;
-        if (draft && draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        if (!draft) return undefined;
+        if (!/^[0-9a-f]{40}$/i.test(draft.targetCommitish)) {
+            throw new Error(`Draft release '${tag}' (ID ${draft.id}) targets '${draft.targetCommitish}', not a full commit SHA. Delete it and run again.`);
+        }
+        if (draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, draft.targetCommitish, targetCommitish);
         }
         return draft;
+    }
+
+    /** Concurrent runs can each create a draft. Which one holds the verified assets cannot be told from here. */
+    private rejectAmbiguousDrafts(tag: string, drafts: ReleaseDraft[]): void {
+        if (drafts.length > 1) {
+            throw new Error(`Found ${drafts.length} draft releases for '${tag}' (IDs ${drafts.map(draft => draft.id).join(', ')}). Delete the extra drafts, keeping the one with the verified assets, and run again.`);
+        }
     }
 
     private async createRelease(decision: ReleaseDecision, targetCommitish: string, draft: boolean = false): Promise<ReleaseResult> {

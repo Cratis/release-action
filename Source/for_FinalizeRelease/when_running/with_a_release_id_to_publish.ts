@@ -15,7 +15,7 @@ describe.each([
     beforeEach(async () => {
         run = aFinalizeRunWithGitHub(undefined, 255);
         const draft = aDraftRelease();
-        run.github.setReleases([aDraftRelease({ id: 301 }), draft]);
+        run.github.setReleases([draft]);
         run.github.updateRelease.resolves({ data: { ...draft, draft: false } });
         if (tag) run.tagAt(tag);
         run.github.getTag.resolves({ data: { object: { type: 'commit', sha: decidedSha } } });

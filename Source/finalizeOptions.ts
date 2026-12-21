@@ -15,7 +15,7 @@ export const readFinalizeOptions = (): FinalizeOptions => {
     if (draftInput !== '' && draftInput !== 'true' && draftInput !== 'false') throw new Error("draft must be 'true' or 'false'.");
 
     const releaseIdInput = getInput('release-id').trim();
-    if (releaseIdInput !== '' && !/^[1-9][0-9]*$/.test(releaseIdInput)) throw new Error('release-id must be the numeric id of a release.');
+    if (releaseIdInput !== '' && !/^[1-9][0-9]*$/.test(releaseIdInput) || !Number.isSafeInteger(Number(releaseIdInput))) throw new Error('release-id must be the numeric id of a release.');
 
     return {
         draft: draftInput === '' ? undefined : draftInput === 'true',

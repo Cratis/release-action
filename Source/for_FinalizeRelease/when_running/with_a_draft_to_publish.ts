@@ -41,6 +41,7 @@ describe.each([
             owner: 'cratis',
             repo: 'release-action',
             release_id: 255,
+            tag_name: tag,
             draft: false,
             prerelease: isPrerelease,
             target_commitish: decidedSha,

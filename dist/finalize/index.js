@@ -40129,6 +40129,8 @@ class HandleRelease {
         const release = await this.verifiedRelease(tag, targetCommitish, releaseId);
         if (!release.draft)
             return this.recoverPublishedRelease(decision, targetCommitish, releaseId);
+        const drafts = await this._releases.draftsFor(tag);
+        this.rejectAmbiguousDrafts(tag, drafts.some(draft => draft.id === releaseId) ? drafts : [...drafts, { id: releaseId, tag, targetCommitish }]);
         if (await this._releases.existsForSha(targetCommitish, true)) {
             this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
             return { outcome: 'commit-already-released', releaseId };
@@ -40169,21 +40171,25 @@ class HandleRelease {
         return { outcome: 'already-released', releaseId };
     }
     async matchingDraftFor(tag, targetCommitish) {
-        const drafts = (await this._releases.draftsFor(tag)).filter(draft => {
-            if (/^[0-9a-f]{40}$/i.test(draft.targetCommitish))
-                return true;
-            this._logger.warn(`Ignoring draft release '${tag}' (ID ${draft.id}): target '${draft.targetCommitish}' is not a full commit SHA.`);
-            return false;
-        });
-        // Concurrent runs can each create a draft. Which one holds the verified assets cannot be told from here.
-        if (drafts.length > 1) {
-            throw new Error(`Found ${drafts.length} draft releases for '${tag}' (IDs ${drafts.map(draft => draft.id).join(', ')}). Delete the extra drafts, keeping the one with the verified assets, and run again.`);
-        }
+        // Every same-tag draft counts, including ones targeting a branch: any of them may hold the verified assets.
+        const drafts = await this._releases.draftsFor(tag);
+        this.rejectAmbiguousDrafts(tag, drafts);
         const [draft] = drafts;
-        if (draft && draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        if (!draft)
+            return undefined;
+        if (!/^[0-9a-f]{40}$/i.test(draft.targetCommitish)) {
+            throw new Error(`Draft release '${tag}' (ID ${draft.id}) targets '${draft.targetCommitish}', not a full commit SHA. Delete it and run again.`);
+        }
+        if (draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, draft.targetCommitish, targetCommitish);
         }
         return draft;
+    }
+    /** Concurrent runs can each create a draft. Which one holds the verified assets cannot be told from here. */
+    rejectAmbiguousDrafts(tag, drafts) {
+        if (drafts.length > 1) {
+            throw new Error(`Found ${drafts.length} draft releases for '${tag}' (IDs ${drafts.map(draft => draft.id).join(', ')}). Delete the extra drafts, keeping the one with the verified assets, and run again.`);
+        }
     }
     async createRelease(decision, targetCommitish, draft = false) {
         const tag = decision.tag;
@@ -40515,7 +40521,7 @@ const readFinalizeOptions = () => {
     if (draftInput !== '' && draftInput !== 'true' && draftInput !== 'false')
         throw new Error("draft must be 'true' or 'false'.");
     const releaseIdInput = getInput('release-id').trim();
-    if (releaseIdInput !== '' && !/^[1-9][0-9]*$/.test(releaseIdInput))
+    if (releaseIdInput !== '' && !/^[1-9][0-9]*$/.test(releaseIdInput) || !Number.isSafeInteger(Number(releaseIdInput)))
         throw new Error('release-id must be the numeric id of a release.');
     return {
         draft: draftInput === '' ? undefined : draftInput === 'true',
@@ -40872,11 +40878,15 @@ class Releases {
                 owner,
                 repo,
                 release_id: draft.id,
+                tag_name: draft.tag,
                 draft: false,
                 prerelease: isPrerelease,
                 target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
+            if (data.id !== draft.id || data.tag_name !== draft.tag || data.draft !== false) {
+                throw new Error(`Publishing release ${draft.id} for '${draft.tag}' returned release ${data.id} with tag '${data.tag_name}' (draft: ${data.draft}). Release ${draft.id} may now be PUBLIC and needs manual attention.`);
+            }
             body = data.body ?? '';
         }
         catch (ex) {
@@ -40885,7 +40895,13 @@ class Releases {
             throw ex;
         }
         // Publishing used whatever the tag was by then. Success is only reported once the ref is read back.
-        await this.ensureTagMatches(draft, true);
+        try {
+            await this.ensureTagMatches(draft, true);
+        }
+        catch (ex) {
+            const tagged = await this.tagTargetOf(draft.tag).catch(() => undefined);
+            throw new Error(`Release ${draft.id} is now PUBLIC with tag '${draft.tag}' at ${tagged ?? 'no commit'}, not the decided ${draft.targetCommitish}, so it needs manual attention: ${ex.message}`, { cause: ex });
+        }
         return body;
     }
     /**
@@ -40903,13 +40919,16 @@ class Releases {
             const status = ex.status;
             if (status === 403)
                 await this.explainForbidden(targetCommitish, ex);
-            if (status !== 422)
-                throw ex;
-            // Already exists - or the request was refused for another reason, which the read below tells apart.
-            if (await this.tagTargetOf(tag) === undefined)
+            if (status !== 422 || !Releases.isReferenceAlreadyExists(ex))
                 throw ex;
         }
         await this.ensureTagMatches({ tag, targetCommitish }, true);
+    }
+    /** A 422 can be refused for many reasons; only the 'Reference already exists' conflict means the tag is there. */
+    static isReferenceAlreadyExists(ex) {
+        const { message, response } = ex;
+        const messages = [message, response?.data?.message, ...(response?.data?.errors ?? []).map(error => error.message)];
+        return messages.some(text => /reference already exists/i.test(text ?? ''));
     }
     async ensureTagMatches({ tag, targetCommitish }, mustExist = false) {
         // GitHub uses a pre-existing tag instead of creating one at target_commitish.

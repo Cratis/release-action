@@ -41266,11 +41266,15 @@ class Releases {
                 owner,
                 repo,
                 release_id: draft.id,
+                tag_name: draft.tag,
                 draft: false,
                 prerelease: isPrerelease,
                 target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
+            if (data.id !== draft.id || data.tag_name !== draft.tag || data.draft !== false) {
+                throw new Error(`Publishing release ${draft.id} for '${draft.tag}' returned release ${data.id} with tag '${data.tag_name}' (draft: ${data.draft}). Release ${draft.id} may now be PUBLIC and needs manual attention.`);
+            }
             body = data.body ?? '';
         }
         catch (ex) {
@@ -41279,7 +41283,13 @@ class Releases {
             throw ex;
         }
         // Publishing used whatever the tag was by then. Success is only reported once the ref is read back.
-        await this.ensureTagMatches(draft, true);
+        try {
+            await this.ensureTagMatches(draft, true);
+        }
+        catch (ex) {
+            const tagged = await this.tagTargetOf(draft.tag).catch(() => undefined);
+            throw new Error(`Release ${draft.id} is now PUBLIC with tag '${draft.tag}' at ${tagged ?? 'no commit'}, not the decided ${draft.targetCommitish}, so it needs manual attention: ${ex.message}`, { cause: ex });
+        }
         return body;
     }
     /**
@@ -41297,13 +41307,16 @@ class Releases {
             const status = ex.status;
             if (status === 403)
                 await this.explainForbidden(targetCommitish, ex);
-            if (status !== 422)
-                throw ex;
-            // Already exists - or the request was refused for another reason, which the read below tells apart.
-            if (await this.tagTargetOf(tag) === undefined)
+            if (status !== 422 || !Releases.isReferenceAlreadyExists(ex))
                 throw ex;
         }
         await this.ensureTagMatches({ tag, targetCommitish }, true);
+    }
+    /** A 422 can be refused for many reasons; only the 'Reference already exists' conflict means the tag is there. */
+    static isReferenceAlreadyExists(ex) {
+        const { message, response } = ex;
+        const messages = [message, response?.data?.message, ...(response?.data?.errors ?? []).map(error => error.message)];
+        return messages.some(text => /reference already exists/i.test(text ?? ''));
     }
     async ensureTagMatches({ tag, targetCommitish }, mustExist = false) {
         // GitHub uses a pre-existing tag instead of creating one at target_commitish.
