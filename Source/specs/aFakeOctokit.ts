@@ -9,6 +9,7 @@ export type FakeOctokit = {
     getCommit: SinonStub;
     getReleaseByTag: SinonStub;
     createRelease: SinonStub;
+    updateRelease: SinonStub;
     getRef: SinonStub;
     getRepository: SinonStub;
     getContent: SinonStub;
@@ -50,6 +51,7 @@ export const aFakeOctokit = (): FakeOctokit => {
     const getCommit = sinon.stub();
     const getReleaseByTag = sinon.stub();
     const createRelease = sinon.stub().resolves();
+    const updateRelease = sinon.stub();
     const pullsGet = sinon.stub();
     const getRef = sinon.stub();
     const getTag = sinon.stub();
@@ -60,7 +62,7 @@ export const aFakeOctokit = (): FakeOctokit => {
     const octokit = {
         graphql,
         paginate: Object.assign(paginate, { iterator }),
-        repos: { get: getRepository, getContent, getCommit, getReleaseByTag, createRelease, listReleases, listTags, listPullRequestsAssociatedWithCommit },
+        repos: { get: getRepository, getContent, getCommit, getReleaseByTag, createRelease, updateRelease, listReleases, listTags, listPullRequestsAssociatedWithCommit },
         pulls: { get: pullsGet },
         git: { getRef, getTag }
     } as unknown as Octokit;
@@ -73,6 +75,7 @@ export const aFakeOctokit = (): FakeOctokit => {
         getCommit,
         getReleaseByTag,
         createRelease,
+        updateRelease,
         getRef,
         getRepository,
         getContent,

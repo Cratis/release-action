@@ -473,7 +473,7 @@ Finalize needs `contents: write` and, when closing resolved issues, `issues: wri
 
 **Required: serialize the entire workflow** in one repository-wide concurrency group that does not cancel an
 in-flight run (`queue: max` or `cancel-in-progress: false`). The decide step fails, before anything is published,
-when the decided tag or its release already exists at another commit - for prereleases too. It cannot see another run that has
+when the decided tag or its published release already exists at another commit - for prereleases too. It cannot see another run that has
 decided the same version but not finalized yet, so without the group two runs can decide the same version and
 the losing run can publish images before finalize detects the race.
 
@@ -545,6 +545,27 @@ jobs:
       - run: echo "Deploy images for $VERSION"
 ```
 
+### Upload and verify assets before publishing
+
+When a release must stay unpublished until its assets are ready, keep the decide job and workflow-wide concurrency
+above, and finalize twice with the same `release-decision`:
+
+1. Run `cratis/release-action/finalize` with `draft: 'true'` to create or reuse the draft. This does not close issues.
+2. Upload the assets and attest them while the release is still a draft. Use the authenticated GitHub API
+   to upload by release ID. To locate that ID by tag, list releases with a token that can see drafts and match
+   the draft's `tag_name`; the get-release-by-tag endpoint does not return drafts.
+3. Verify the assets and attestations. Use authenticated access to read the draft and its assets.
+4. Only after verification succeeds, run finalize again with `draft: 'false'` to publish the same release and
+   close its authorized resolved issues. Finalize fails if an existing draft for the same tag records a different commit SHA.
+
+A draft does not create its Git tag until publication. Check out the decided commit by SHA, not by tag, when
+building or verifying assets. Public download URLs and `releases/latest` do not see the draft before publication.
+
+If verification fails and leaves a draft behind, the decide step can select the same version for a later commit
+because it does not see drafts. The earlier draft then blocks finalization. Fix the verification failure and rerun
+only the failed jobs to use the same decision and reuse the draft. If you are abandoning that release, delete its
+draft and rerun the workflow.
+
 ### Finalize inputs
 
 | Input | Description | Default |
@@ -552,6 +573,7 @@ jobs:
 | release-decision | Required. Pass the output from the decide job unchanged. | - |
 | github-token | Token with `contents: write` and, if closing resolved issues, `issues: write`. | Workflow `GITHUB_TOKEN` |
 | close-resolved-issues | Whether to close resolved issues authorized by the decide job. | `true` |
+| draft | Create or reuse a draft without closing issues. When `false`, publish a matching draft or create a public release. | `false` |
 
 ### Finalize outputs
 
@@ -559,7 +581,7 @@ jobs:
 | ------ | ----------- |
 | version | Decided version, or empty if no release was requested. |
 | tag | Decided tag, or empty if no release was requested. |
-| outcome | `created`, `already-released` (the tag already releases the decided commit), `commit-already-released` (another release covers the commit; the decided tag was not created), or `not-requested`. |
+| outcome | `created`, `draft-created`, `draft-exists` (a draft for the tag and commit was reused), `published-draft`, `already-released` (the tag already releases the decided commit), `commit-already-released` (another release covers the commit; the decided tag was not published), or `not-requested`. |
 
 The payload is opaque (base64-encoded gzip; inspect it with `base64 -d | gunzip`) and capped at 100,000 characters.
 Finalize fails without creating anything if the payload is missing, malformed, from another repository, or of an
@@ -570,9 +592,11 @@ passed to finalize. An explicit prerelease version can still request a GitHub re
 `tag-prefix` may only hold letters, digits, `.`, `_`, `/` and `-`; the main step fails on any other prefix
 before anything is published.
 
-Finalize is idempotent: the same tag at the same commit creates nothing, but still closes the resolved issues
-that the decision authorized, the published release names and are still open (so a re-run after a failed closing
-finishes the job without commenting twice); the tag at another commit fails with `VersionClaimedByAnotherCommit`. If a job fails, **re-run failed jobs** to reuse the same payload,
+Finalize is idempotent: an existing published release for the same tag at the same commit is not recreated.
+When `draft` is `false`, finalize still closes the resolved issues that the decision authorized, the published
+release names and are still open (so a re-run after a failed closing finishes the job without commenting twice).
+A release for the same tag at another commit fails with `VersionClaimedByAnotherCommit`. If a job fails,
+**re-run failed jobs** to reuse the same payload,
 particularly if images were already published. Re-running all jobs decides again; a finalized commit normally
 reports `already-released`. A version that was decided but never finalized can be decided again even if its
 images are already in a registry. A release created after a higher version was published, such as a late

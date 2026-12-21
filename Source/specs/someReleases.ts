@@ -8,6 +8,8 @@ export type StubbedReleases = IReleases & {
     targetOf: SinonStub;
     tagTargetOf: SinonStub;
     notesOf: SinonStub;
+    draftFor: SinonStub;
+    publishDraft: SinonStub;
     existsForSha: SinonStub;
     releasedVersionFor: SinonStub;
     create: SinonStub;
@@ -21,6 +23,8 @@ export const someReleases = (latestReleaseVersion: SemVer = new SemVer('1.2.3'))
     targetOf: sinon.stub().resolves(undefined),
     tagTargetOf: sinon.stub().resolves(undefined),
     notesOf: sinon.stub().resolves(undefined),
+    draftFor: sinon.stub().resolves(undefined),
+    publishDraft: sinon.stub().resolves(''),
     existsForSha: sinon.stub().resolves(false),
     releasedVersionFor: sinon.stub().resolves(undefined),
     create: sinon.stub().resolves()
