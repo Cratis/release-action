@@ -556,10 +556,15 @@ above, and finalize twice with the same `release-decision`:
    the draft's `tag_name`; the get-release-by-tag endpoint does not return drafts.
 3. Verify the assets and attestations. Use authenticated access to read the draft and its assets.
 4. Only after verification succeeds, run finalize again with `draft: 'false'` to publish the same release and
-   close its authorized resolved issues. A draft for the same tag at a different commit fails finalize.
+   close its authorized resolved issues. Finalize fails if an existing draft for the same tag records a different commit SHA.
 
 A draft does not create its Git tag until publication. Check out the decided commit by SHA, not by tag, when
 building or verifying assets. Public download URLs and `releases/latest` do not see the draft before publication.
+
+If verification fails and leaves a draft behind, the decide step can select the same version for a later commit
+because it does not see drafts. The earlier draft then blocks finalization. Fix the verification failure and rerun
+only the failed jobs to use the same decision and reuse the draft. If you are abandoning that release, delete its
+draft and rerun the workflow.
 
 ### Finalize inputs
 

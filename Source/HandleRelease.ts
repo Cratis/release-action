@@ -68,6 +68,7 @@ export class HandleRelease {
         }
 
         if (draft) {
+            this._logger.info(`Publishing draft release '${tag}' (ID ${draft.id}).`);
             const publishedNotes = await this._releases.publishDraft(draft, decision.isPrerelease);
             await this.closeIssuesResolvedByExistingRelease(tag, decision, publishedNotes);
             return 'published-draft';
@@ -90,7 +91,14 @@ export class HandleRelease {
 
     private async matchingDraftFor(tag: string, targetCommitish: string) {
         const draft = await this._releases.draftFor(tag);
-        if (draft && draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        if (!draft) return undefined;
+
+        if (!/^[0-9a-f]{40}$/i.test(draft.targetCommitish)) {
+            this._logger.warn(`Ignoring draft release '${tag}' (ID ${draft.id}): target '${draft.targetCommitish}' is not a full commit SHA.`);
+            return undefined;
+        }
+
+        if (draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, draft.targetCommitish, targetCommitish);
         }
         return draft;
