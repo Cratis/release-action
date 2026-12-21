@@ -9,9 +9,9 @@ describe('when publishing a matching draft but its tag now points to another com
     let thrown: unknown;
 
     beforeEach(async () => {
-        run = aFinalizeRunWithGitHub(false);
+        run = aFinalizeRunWithGitHub(undefined, 255);
         run.github.setReleases([aDraftRelease()]);
-        run.github.getRef.resolves({ data: { object: { type: 'commit', sha: 'c'.repeat(40) } } });
+        run.tagAt({ type: 'commit', sha: 'c'.repeat(40) });
         thrown = await run.run(decide()).catch(ex => ex);
     });
 

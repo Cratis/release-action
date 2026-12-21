@@ -40051,46 +40051,52 @@ class HandleRelease {
         this._closeResolvedIssues = _closeResolvedIssues;
         this._deferred = _deferred;
     }
-    async run({ draft } = {}) {
+    async run(options = {}) {
+        return (await this.runDetailed(options)).outcome;
+    }
+    /**
+     * Runs like `run`, and also reports the id of the draft the run created, reused or published.
+     *
+     * `draft: true` creates or reuses the single draft for the tag. `releaseId` publishes exactly that release.
+     * With neither, the release is created as the post step and finalize before drafts existed did: no draft is
+     * looked up or published, whatever drafts exist.
+     */
+    async runDetailed({ draft, releaseId } = {}) {
+        if (draft === true && releaseId !== undefined) {
+            throw new Error("The 'release-id' input publishes an existing draft and cannot be combined with draft: 'true'.");
+        }
         if (this._deferred) {
             this._logger.info('Release creation is deferred - the finalize action (Cratis/release-action/finalize) creates the release from the release-decision output.');
-            return 'deferred';
+            return { outcome: 'deferred' };
         }
         const decision = this._decisions.read();
         if (!decision) {
             this._logger.info('The main step did not record a release decision - no release will be created.');
-            return 'not-requested';
+            return { outcome: 'not-requested' };
         }
         if (!decision.shouldCreateRelease) {
             const reason = decision.reason ? ` (reason: ${decision.reason})` : '';
             this._logger.info(`The main step decided that no GitHub release should be created for this run${reason}.`);
-            return 'not-requested';
+            return { outcome: 'not-requested' };
         }
-        return this.handleRelease(decision, draft);
+        return this.handleRelease(decision, { draft, releaseId });
     }
-    async handleRelease(decision, draftRequested) {
-        const tag = decision.tag;
+    async handleRelease(decision, { draft, releaseId }) {
         const targetCommitish = decision.targetCommitish || this._context.sha;
+        if (releaseId !== undefined)
+            return this.publishRelease(decision, targetCommitish, releaseId);
+        const tag = decision.tag;
         const existingTarget = await this._releases.targetOf(tag);
         if (existingTarget !== undefined) {
-            return this.handlePublishedRelease(decision, existingTarget, targetCommitish, draftRequested);
+            return this.handlePublishedRelease(decision, existingTarget, targetCommitish, draft === true);
         }
-        // Only finalize passes a draft preference. The post step still goes straight to release creation.
-        const draft = draftRequested === undefined ? undefined : await this.matchingDraftFor(tag, targetCommitish);
-        if (draft && draftRequested)
-            return 'draft-exists';
-        // A matching draft must not count as an already published release of this commit.
-        if (await this._releases.existsForSha(targetCommitish, draft !== undefined)) {
+        if (draft === true)
+            return this.createOrReuseDraft(decision, targetCommitish);
+        if (await this._releases.existsForSha(targetCommitish, false)) {
             this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
-            return 'commit-already-released';
+            return { outcome: 'commit-already-released' };
         }
-        if (draft) {
-            this._logger.info(`Publishing draft release '${tag}' (ID ${draft.id}).`);
-            const publishedNotes = await this._releases.publishDraft(draft, decision.isPrerelease);
-            await this.closeIssuesResolvedByExistingRelease(tag, decision, publishedNotes);
-            return 'published-draft';
-        }
-        return this.createRelease(decision, targetCommitish, draftRequested);
+        return this.createRelease(decision, targetCommitish);
     }
     async handlePublishedRelease(decision, existingTarget, targetCommitish, draftRequested) {
         const tag = decision.tag;
@@ -40101,17 +40107,80 @@ class HandleRelease {
         this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
         if (!draftRequested)
             await this.closeIssuesResolvedByExistingRelease(tag, decision);
-        return 'already-released';
+        return { outcome: 'already-released' };
+    }
+    async createOrReuseDraft(decision, targetCommitish) {
+        const draft = await this.matchingDraftFor(decision.tag, targetCommitish);
+        if (draft)
+            return { outcome: 'draft-exists', releaseId: draft.id };
+        if (await this._releases.existsForSha(targetCommitish, false)) {
+            this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
+            return { outcome: 'commit-already-released' };
+        }
+        return this.createRelease(decision, targetCommitish, true);
+    }
+    /**
+     * Publishes the release with exactly this id, never a different one and never a new one: when the release is
+     * gone or is not the decided tag at the decided commit, creating a public release would ship without the
+     * assets verified on the draft.
+     */
+    async publishRelease(decision, targetCommitish, releaseId) {
+        const tag = decision.tag;
+        const release = await this.verifiedRelease(tag, targetCommitish, releaseId);
+        if (!release.draft)
+            return this.recoverPublishedRelease(decision, targetCommitish, releaseId);
+        if (await this._releases.existsForSha(targetCommitish, true)) {
+            this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
+            return { outcome: 'commit-already-released', releaseId };
+        }
+        this._logger.info(`Publishing draft release '${tag}' (ID ${releaseId}).`);
+        const draft = { id: releaseId, tag, targetCommitish };
+        const publishedNotes = await this._releases.publishDraft(draft, decision.isPrerelease);
+        await this.closeIssuesResolvedByExistingRelease(tag, decision, publishedNotes);
+        return { outcome: 'published-draft', releaseId };
+    }
+    async verifiedRelease(tag, targetCommitish, releaseId) {
+        const release = await this._releases.releaseById(releaseId);
+        if (!release) {
+            throw new Error(`Release ${releaseId} was not found - it may have been deleted. Not creating a release for '${tag}' in its place.`);
+        }
+        if (release.tag !== tag) {
+            throw new Error(`Release ${releaseId} is for tag '${release.tag}', not the decided tag '${tag}' - not publishing it.`);
+        }
+        if (release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+            throw new VersionClaimedByAnotherCommit(tag, release.targetCommitish, targetCommitish);
+        }
+        return release;
+    }
+    /**
+     * A rerun after the publish succeeded. The stored target of a published release proves nothing about its tag,
+     * so the tag ref itself must still be at the decided commit before the closing of issues is recovered.
+     */
+    async recoverPublishedRelease(decision, targetCommitish, releaseId) {
+        const tag = decision.tag;
+        const tagged = await this._releases.tagTargetOf(tag);
+        if (tagged === undefined)
+            throw new Error(`Release ${releaseId} is published but tag '${tag}' does not exist.`);
+        if (tagged.toLowerCase() !== targetCommitish.toLowerCase()) {
+            throw new VersionClaimedByAnotherCommit(tag, tagged, targetCommitish);
+        }
+        this._logger.warn(`Release '${tag}' (ID ${releaseId}) is already published for this commit - skipping.`);
+        await this.closeIssuesResolvedByExistingRelease(tag, decision);
+        return { outcome: 'already-released', releaseId };
     }
     async matchingDraftFor(tag, targetCommitish) {
-        const draft = await this._releases.draftFor(tag);
-        if (!draft)
-            return undefined;
-        if (!/^[0-9a-f]{40}$/i.test(draft.targetCommitish)) {
+        const drafts = (await this._releases.draftsFor(tag)).filter(draft => {
+            if (/^[0-9a-f]{40}$/i.test(draft.targetCommitish))
+                return true;
             this._logger.warn(`Ignoring draft release '${tag}' (ID ${draft.id}): target '${draft.targetCommitish}' is not a full commit SHA.`);
-            return undefined;
+            return false;
+        });
+        // Concurrent runs can each create a draft. Which one holds the verified assets cannot be told from here.
+        if (drafts.length > 1) {
+            throw new Error(`Found ${drafts.length} draft releases for '${tag}' (IDs ${drafts.map(draft => draft.id).join(', ')}). Delete the extra drafts, keeping the one with the verified assets, and run again.`);
         }
-        if (draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        const [draft] = drafts;
+        if (draft && draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, draft.targetCommitish, targetCommitish);
         }
         return draft;
@@ -40121,7 +40190,7 @@ class HandleRelease {
         const releaseKind = draft ? 'draft release' : 'release';
         this._logger.info(`Creating ${releaseKind} '${tag}' for commit '${targetCommitish}'.`);
         const notes = ReleaseNotes.withoutComments(decision.releaseNotes);
-        await this._releases.create({
+        const releaseId = await this._releases.create({
             tag,
             name: `Release ${tag}`,
             notes,
@@ -40135,11 +40204,11 @@ class HandleRelease {
         });
         if (draft) {
             this._logger.info('GitHub draft release created.');
-            return 'draft-created';
+            return { outcome: 'draft-created', ...(releaseId === undefined ? {} : { releaseId }) };
         }
         this._logger.info('GitHub release created.');
         await this.closeResolvedIssues(tag, ResolvedIssues.in(notes), decision.allowedIssueClosures);
-        return 'created';
+        return { outcome: 'created' };
     }
     /**
      * A re-run after closing issues failed must still close them; closing a closed issue is a no-op. Only issues
@@ -40369,7 +40438,7 @@ class FinalizeRelease {
         this._logger = _logger;
         this._closeResolvedIssues = _closeResolvedIssues;
     }
-    async run(rawPayload, draft = false) {
+    async run(rawPayload, draft, releaseId) {
         const { owner, repo } = this._context.repo;
         const decision = ReleaseDecisionPayload.decode(rawPayload, `${owner}/${repo}`);
         const pullRequests = decision.pullRequests?.map(number => `#${number}`).join(', ');
@@ -40377,8 +40446,8 @@ class FinalizeRelease {
         // The payload is validated to hold tag = tagPrefix + version, so the prefix the decide job used is the
         // part of the tag before the version. Finalize has no tag-prefix input of its own.
         const tagPrefix = decision.tag.slice(0, decision.tag.length - decision.version.length);
-        const outcome = await new HandleRelease(this._releasesFor(tagPrefix), { record: () => { throw new Error('read-only'); }, read: () => decision }, this._issues, this._context, this._logger, this._closeResolvedIssues).run({ draft });
-        return { version: decision.version, tag: decision.tag, outcome };
+        const { outcome, releaseId: draftId } = await new HandleRelease(this._releasesFor(tagPrefix), { record: () => { throw new Error('read-only'); }, read: () => decision }, this._issues, this._context, this._logger, this._closeResolvedIssues).runDetailed({ draft, releaseId });
+        return { version: decision.version, tag: decision.tag, outcome, ...(draftId === undefined ? {} : { releaseId: draftId }) };
     }
 }
 
@@ -40434,6 +40503,25 @@ class Issues {
         return false;
     }
 }
+
+;// CONCATENATED MODULE: ./Source/finalizeOptions.ts
+
+/**
+ * Reads the draft and release-id inputs. An omitted `draft` is left undecided rather than defaulted to `false`,
+ * so that finalize without it keeps behaving as it did before drafts existed.
+ */
+const readFinalizeOptions = () => {
+    const draftInput = getInput('draft').trim().toLowerCase();
+    if (draftInput !== '' && draftInput !== 'true' && draftInput !== 'false')
+        throw new Error("draft must be 'true' or 'false'.");
+    const releaseIdInput = getInput('release-id').trim();
+    if (releaseIdInput !== '' && !/^[1-9][0-9]*$/.test(releaseIdInput))
+        throw new Error('release-id must be the numeric id of a release.');
+    return {
+        draft: draftInput === '' ? undefined : draftInput === 'true',
+        releaseId: releaseIdInput === '' ? undefined : Number(releaseIdInput)
+    };
+};
 
 ;// CONCATENATED MODULE: ./Source/WorkflowsDifferFromDefaultBranch.ts
 /**
@@ -40641,14 +40729,27 @@ class Releases {
             throw ex;
         }
     }
-    async draftFor(tag) {
+    async draftsFor(tag) {
         // The get-release-by-tag endpoint only returns published releases.
+        const drafts = [];
         for await (const release of this.listedReleases()) {
             if (release.draft && release.tag_name === tag) {
-                return { id: release.id, tag, targetCommitish: release.target_commitish };
+                drafts.push({ id: release.id, tag, targetCommitish: release.target_commitish });
             }
         }
-        return undefined;
+        return drafts;
+    }
+    async releaseById(id) {
+        const { owner, repo } = this._context.repo;
+        try {
+            const { data } = await this._octokit.repos.getRelease({ owner, repo, release_id: id });
+            return { id: data.id, tag: data.tag_name, targetCommitish: data.target_commitish, draft: data.draft };
+        }
+        catch (ex) {
+            if (ex.status === 404)
+                return undefined;
+            throw ex;
+        }
     }
     async existsForSha(sha, publishedOnly = false) {
         const existing = await this.findReleaseForSha(sha, publishedOnly);
@@ -40734,7 +40835,7 @@ class Releases {
             await this.ensureTagMatches(release);
         const makeLatest = release.draft ? undefined : await this.makeLatestFor(release);
         try {
-            await this._octokit.repos.createRelease({
+            const response = await this._octokit.repos.createRelease({
                 owner,
                 repo,
                 tag_name: release.tag,
@@ -40746,9 +40847,11 @@ class Releases {
                 ...(release.draft ? { draft: true } : {}),
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
+            return response?.data?.id;
         }
         catch (ex) {
             await this.handleCreationFailure(release, ex);
+            return undefined;
         }
     }
     async handleCreationFailure(release, rejection) {
@@ -40762,7 +40865,8 @@ class Releases {
     async publishDraft(draft, isPrerelease) {
         const { owner, repo } = this._context.repo;
         const makeLatest = await this.makeLatestFor({ tag: draft.tag, isPrerelease }, 'publishing');
-        await this.ensureTagMatches(draft);
+        await this.claimTag(draft);
+        let body;
         try {
             const { data } = await this._octokit.repos.updateRelease({
                 owner,
@@ -40773,17 +40877,45 @@ class Releases {
                 target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
-            return data.body ?? '';
+            body = data.body ?? '';
         }
         catch (ex) {
             if (ex.status === 403)
                 await this.explainForbidden(draft.targetCommitish, ex);
             throw ex;
         }
+        // Publishing used whatever the tag was by then. Success is only reported once the ref is read back.
+        await this.ensureTagMatches(draft, true);
+        return body;
     }
-    async ensureTagMatches({ tag, targetCommitish }) {
+    /**
+     * Creates the tag ref at the decided commit without force, so a tag created by someone else in between
+     * checking and publishing cannot win over `target_commitish`. A ref that already exists is accepted only
+     * when it resolves, peeled to its commit, to the decided commit.
+     */
+    async claimTag({ tag, targetCommitish }) {
+        const { owner, repo } = this._context.repo;
+        try {
+            await this._octokit.git.createRef({ owner, repo, ref: `refs/tags/${tag}`, sha: targetCommitish });
+            return;
+        }
+        catch (ex) {
+            const status = ex.status;
+            if (status === 403)
+                await this.explainForbidden(targetCommitish, ex);
+            if (status !== 422)
+                throw ex;
+            // Already exists - or the request was refused for another reason, which the read below tells apart.
+            if (await this.tagTargetOf(tag) === undefined)
+                throw ex;
+        }
+        await this.ensureTagMatches({ tag, targetCommitish }, true);
+    }
+    async ensureTagMatches({ tag, targetCommitish }, mustExist = false) {
         // GitHub uses a pre-existing tag instead of creating one at target_commitish.
         const taggedCommit = await this.tagTargetOf(tag);
+        if (taggedCommit === undefined && mustExist)
+            throw new Error(`Release tag '${tag}' does not exist after claiming it for '${targetCommitish}'.`);
         if (taggedCommit !== undefined && taggedCommit.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, taggedCommit, targetCommitish);
         }
@@ -41040,9 +41172,12 @@ const setFinalizeOutputsFrom = (result) => {
     core_setOutput('version', result.version);
     core_setOutput('tag', result.tag);
     core_setOutput('outcome', result.outcome);
+    if (result.releaseId !== undefined)
+        core_setOutput('release-id', result.releaseId);
 };
 
 ;// CONCATENATED MODULE: ./Source/finalize.ts
+
 
 
 
@@ -41056,8 +41191,8 @@ const run = async () => {
     // GITHUB_API_URL is always set by the runner (to https://api.github.com on github.com, or the enterprise
     // host on GitHub Enterprise Server), so honoring it keeps the action working on both.
     const octokit = new dist_src_Octokit({ auth: inputs.gitHubToken || undefined, baseUrl: process.env.GITHUB_API_URL || undefined });
-    const draft = getInput('draft') !== '' && getBooleanInput('draft');
-    const result = await new FinalizeRelease(tagPrefix => new Releases(octokit, github_context, logger, tagPrefix), new Issues(octokit, github_context, logger), github_context, logger, inputs.closeResolvedIssues).run(getInput('release-decision'), draft);
+    const { draft, releaseId } = readFinalizeOptions();
+    const result = await new FinalizeRelease(tagPrefix => new Releases(octokit, github_context, logger, tagPrefix), new Issues(octokit, github_context, logger), github_context, logger, inputs.closeResolvedIssues).run(getInput('release-decision'), draft, releaseId);
     setFinalizeOutputsFrom(result);
 };
 run().catch(ex => setFailed(ex instanceof Error ? ex : String(ex)));

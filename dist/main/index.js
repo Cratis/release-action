@@ -41123,14 +41123,27 @@ class Releases {
             throw ex;
         }
     }
-    async draftFor(tag) {
+    async draftsFor(tag) {
         // The get-release-by-tag endpoint only returns published releases.
+        const drafts = [];
         for await (const release of this.listedReleases()) {
             if (release.draft && release.tag_name === tag) {
-                return { id: release.id, tag, targetCommitish: release.target_commitish };
+                drafts.push({ id: release.id, tag, targetCommitish: release.target_commitish });
             }
         }
-        return undefined;
+        return drafts;
+    }
+    async releaseById(id) {
+        const { owner, repo } = this._context.repo;
+        try {
+            const { data } = await this._octokit.repos.getRelease({ owner, repo, release_id: id });
+            return { id: data.id, tag: data.tag_name, targetCommitish: data.target_commitish, draft: data.draft };
+        }
+        catch (ex) {
+            if (ex.status === 404)
+                return undefined;
+            throw ex;
+        }
     }
     async existsForSha(sha, publishedOnly = false) {
         const existing = await this.findReleaseForSha(sha, publishedOnly);
@@ -41216,7 +41229,7 @@ class Releases {
             await this.ensureTagMatches(release);
         const makeLatest = release.draft ? undefined : await this.makeLatestFor(release);
         try {
-            await this._octokit.repos.createRelease({
+            const response = await this._octokit.repos.createRelease({
                 owner,
                 repo,
                 tag_name: release.tag,
@@ -41228,9 +41241,11 @@ class Releases {
                 ...(release.draft ? { draft: true } : {}),
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
+            return response?.data?.id;
         }
         catch (ex) {
             await this.handleCreationFailure(release, ex);
+            return undefined;
         }
     }
     async handleCreationFailure(release, rejection) {
@@ -41244,7 +41259,8 @@ class Releases {
     async publishDraft(draft, isPrerelease) {
         const { owner, repo } = this._context.repo;
         const makeLatest = await this.makeLatestFor({ tag: draft.tag, isPrerelease }, 'publishing');
-        await this.ensureTagMatches(draft);
+        await this.claimTag(draft);
+        let body;
         try {
             const { data } = await this._octokit.repos.updateRelease({
                 owner,
@@ -41255,17 +41271,45 @@ class Releases {
                 target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
-            return data.body ?? '';
+            body = data.body ?? '';
         }
         catch (ex) {
             if (ex.status === 403)
                 await this.explainForbidden(draft.targetCommitish, ex);
             throw ex;
         }
+        // Publishing used whatever the tag was by then. Success is only reported once the ref is read back.
+        await this.ensureTagMatches(draft, true);
+        return body;
     }
-    async ensureTagMatches({ tag, targetCommitish }) {
+    /**
+     * Creates the tag ref at the decided commit without force, so a tag created by someone else in between
+     * checking and publishing cannot win over `target_commitish`. A ref that already exists is accepted only
+     * when it resolves, peeled to its commit, to the decided commit.
+     */
+    async claimTag({ tag, targetCommitish }) {
+        const { owner, repo } = this._context.repo;
+        try {
+            await this._octokit.git.createRef({ owner, repo, ref: `refs/tags/${tag}`, sha: targetCommitish });
+            return;
+        }
+        catch (ex) {
+            const status = ex.status;
+            if (status === 403)
+                await this.explainForbidden(targetCommitish, ex);
+            if (status !== 422)
+                throw ex;
+            // Already exists - or the request was refused for another reason, which the read below tells apart.
+            if (await this.tagTargetOf(tag) === undefined)
+                throw ex;
+        }
+        await this.ensureTagMatches({ tag, targetCommitish }, true);
+    }
+    async ensureTagMatches({ tag, targetCommitish }, mustExist = false) {
         // GitHub uses a pre-existing tag instead of creating one at target_commitish.
         const taggedCommit = await this.tagTargetOf(tag);
+        if (taggedCommit === undefined && mustExist)
+            throw new Error(`Release tag '${tag}' does not exist after claiming it for '${targetCommitish}'.`);
         if (taggedCommit !== undefined && taggedCommit.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, taggedCommit, targetCommitish);
         }
@@ -41756,6 +41800,8 @@ const setFinalizeOutputsFrom = (result) => {
     setOutput('version', result.version);
     setOutput('tag', result.tag);
     setOutput('outcome', result.outcome);
+    if (result.releaseId !== undefined)
+        setOutput('release-id', result.releaseId);
 };
 
 ;// CONCATENATED MODULE: ./Source/summary.ts

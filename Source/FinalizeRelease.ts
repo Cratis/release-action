@@ -6,6 +6,9 @@ import { IReleases } from './IReleases';
 import { ReleaseDecisionPayload } from './ReleaseDecisionPayload';
 import { ReleaseOutcome } from './ReleaseOutcome';
 
+/** What finalize did, and the id of the draft it created, reused or published when there is one. */
+export type FinalizeResult = { version: string; tag: string; outcome: ReleaseOutcome; releaseId?: number };
+
 /** Carries out the release decision handed over by an earlier job. */
 export class FinalizeRelease {
 
@@ -17,7 +20,7 @@ export class FinalizeRelease {
         readonly _closeResolvedIssues: boolean) {
     }
 
-    async run(rawPayload: string, draft: boolean = false): Promise<{ version: string; tag: string; outcome: ReleaseOutcome }> {
+    async run(rawPayload: string, draft?: boolean, releaseId?: number): Promise<FinalizeResult> {
         const { owner, repo } = this._context.repo;
         const decision = ReleaseDecisionPayload.decode(rawPayload, `${owner}/${repo}`);
         const pullRequests = decision.pullRequests?.map(number => `#${number}`).join(', ');
@@ -27,14 +30,14 @@ export class FinalizeRelease {
         // part of the tag before the version. Finalize has no tag-prefix input of its own.
         const tagPrefix = decision.tag.slice(0, decision.tag.length - decision.version.length);
 
-        const outcome = await new HandleRelease(
+        const { outcome, releaseId: draftId } = await new HandleRelease(
             this._releasesFor(tagPrefix),
             { record: () => { throw new Error('read-only'); }, read: () => decision },
             this._issues,
             this._context,
             this._logger,
-            this._closeResolvedIssues).run({ draft });
+            this._closeResolvedIssues).runDetailed({ draft, releaseId });
 
-        return { version: decision.version, tag: decision.tag, outcome };
+        return { version: decision.version, tag: decision.tag, outcome, ...(draftId === undefined ? {} : { releaseId: draftId }) };
     }
 }
