@@ -41123,19 +41123,30 @@ class Releases {
             throw ex;
         }
     }
-    async existsForSha(sha) {
-        const existing = await this.findReleaseForSha(sha);
+    async draftFor(tag) {
+        // The get-release-by-tag endpoint only returns published releases.
+        for await (const release of this.listedReleases()) {
+            if (release.draft && release.tag_name === tag) {
+                return { id: release.id, tag, targetCommitish: release.target_commitish };
+            }
+        }
+        return undefined;
+    }
+    async existsForSha(sha, publishedOnly = false) {
+        const existing = await this.findReleaseForSha(sha, publishedOnly);
         if (!existing)
             return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
-    async findReleaseForSha(sha) {
+    async findReleaseForSha(sha, publishedOnly) {
         // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
         // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
         let unresolved;
         for await (const release of this.listedReleases()) {
+            if (publishedOnly && release.draft)
+                continue;
             try {
                 const target = await this.targetForDuplicateCheck(release);
                 if (target?.toLowerCase() === normalizedSha)
@@ -41201,7 +41212,9 @@ class Releases {
     }
     async create(release) {
         const { owner, repo } = this._context.repo;
-        const makeLatest = await this.makeLatestFor(release);
+        if (release.draft)
+            await this.ensureTagMatches(release);
+        const makeLatest = release.draft ? undefined : await this.makeLatestFor(release);
         try {
             await this._octokit.repos.createRelease({
                 owner,
@@ -41212,25 +41225,58 @@ class Releases {
                 generate_release_notes: release.generateNotes,
                 prerelease: release.isPrerelease,
                 target_commitish: release.targetCommitish,
+                ...(release.draft ? { draft: true } : {}),
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
         }
         catch (ex) {
-            const status = ex.status;
-            if (status === 403)
-                await this.explainForbidden(release, ex);
-            if (status !== 422)
-                throw ex;
-            await this.reconcileWithExisting(release, ex);
+            await this.handleCreationFailure(release, ex);
+        }
+    }
+    async handleCreationFailure(release, rejection) {
+        const status = rejection.status;
+        if (status === 403)
+            await this.explainForbidden(release.targetCommitish, rejection);
+        if (status !== 422 || release.draft)
+            throw rejection;
+        await this.reconcileWithExisting(release, rejection);
+    }
+    async publishDraft(draft, isPrerelease) {
+        const { owner, repo } = this._context.repo;
+        const makeLatest = await this.makeLatestFor({ tag: draft.tag, isPrerelease }, 'publishing');
+        await this.ensureTagMatches(draft);
+        try {
+            const { data } = await this._octokit.repos.updateRelease({
+                owner,
+                repo,
+                release_id: draft.id,
+                draft: false,
+                prerelease: isPrerelease,
+                target_commitish: draft.targetCommitish,
+                ...(makeLatest ? { make_latest: makeLatest } : {})
+            });
+            return data.body ?? '';
+        }
+        catch (ex) {
+            if (ex.status === 403)
+                await this.explainForbidden(draft.targetCommitish, ex);
+            throw ex;
+        }
+    }
+    async ensureTagMatches({ tag, targetCommitish }) {
+        // GitHub uses a pre-existing tag instead of creating one at target_commitish.
+        const taggedCommit = await this.tagTargetOf(tag);
+        if (taggedCommit !== undefined && taggedCommit.toLowerCase() !== targetCommitish.toLowerCase()) {
+            throw new VersionClaimedByAnotherCommit(tag, taggedCommit, targetCommitish);
         }
     }
     /**
      * GitHub marks every newly published release as the latest by default, so a release cut after a higher
      * version - a finalize re-run for an older decision, or a maintenance release - would take the latest
-     * marker from it. Such a release is created with `make_latest: false`; anything else keeps GitHub's default.
+     * marker from it. Such a release is published with `make_latest: false`; anything else keeps GitHub's default.
      * A failed lookup keeps the default too: the marker is not worth failing a release over.
      */
-    async makeLatestFor(release) {
+    async makeLatestFor(release, operation = 'creating') {
         if (release.isPrerelease)
             return undefined;
         const version = semver_default().parse(this.stripTagPrefix(release.tag));
@@ -41240,7 +41286,7 @@ class Releases {
             const highest = this.highest(this.releaseVersions(await this.getAll()));
             if (!highest || !semver_default().gt(highest, version))
                 return undefined;
-            this._logger.warn(`Release ${highest.version} is newer than '${release.tag}' - creating '${release.tag}' without marking it as the latest release.`);
+            this._logger.warn(`Release ${highest.version} is newer than '${release.tag}' - ${operation} '${release.tag}' without marking it as the latest release.`);
             return 'false';
         }
         catch (ex) {
@@ -41250,18 +41296,18 @@ class Releases {
         }
     }
     /**
-     * Always throws. A 403 on creating the release is most often the token being unable to create a tag on a
+     * Always throws. A 403 on creating or publishing the release is most often the token being unable to create a tag on a
      * commit whose workflows differ from the default branch's - which only a comparison can tell from any other
      * refusal. Any other 403, and a comparison that itself fails, keep the original error.
      */
-    async explainForbidden(release, rejection) {
+    async explainForbidden(targetCommitish, rejection) {
         let defaultBranch;
         let differ;
         try {
             const { owner, repo } = this._context.repo;
             defaultBranch = (await this._octokit.repos.get({ owner, repo })).data.default_branch;
             const [atCommit, atDefaultBranch] = await Promise.all([
-                this.workflowsTreeAt(release.targetCommitish),
+                this.workflowsTreeAt(targetCommitish),
                 this.workflowsTreeAt(defaultBranch)
             ]);
             differ = atCommit !== atDefaultBranch;
@@ -41272,7 +41318,7 @@ class Releases {
             throw rejection;
         }
         if (differ)
-            throw new WorkflowsDifferFromDefaultBranch(release.targetCommitish, defaultBranch, rejection);
+            throw new WorkflowsDifferFromDefaultBranch(targetCommitish, defaultBranch, rejection);
         throw rejection;
     }
     /**

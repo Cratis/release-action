@@ -1,6 +1,7 @@
 import { SemVer } from 'semver';
 
 import { Release } from './Release';
+import { ReleaseDraft } from './ReleaseDraft';
 import { ReleasedVersion } from './ReleasedVersion';
 
 /**
@@ -34,10 +35,17 @@ export interface IReleases {
      */
     notesOf(tag: string): Promise<string | undefined>;
 
+    /** Finds a draft by its intended tag, which may not exist as a Git ref yet. */
+    draftFor(tag: string): Promise<ReleaseDraft | undefined>;
+
+    /** Publishes a draft in place and returns its published notes. */
+    publishDraft(draft: ReleaseDraft, isPrerelease: boolean): Promise<string>;
+
     /**
-     * Whether a release already points at a commit.
+     * Whether a release already points at a commit. When publishing a draft, only published releases
+     * count as duplicates of that draft.
      */
-    existsForSha(sha: string): Promise<boolean>;
+    existsForSha(sha: string, publishedOnly?: boolean): Promise<boolean>;
 
     /**
      * The single published (non-draft, non-prerelease) release targeting the commit, or undefined when there

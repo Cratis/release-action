@@ -1,5 +1,5 @@
 name: "Release - finalize"
-description: "Creates the GitHub release from a deferred release decision without recalculating the version."
+description: "Creates or publishes the GitHub release from a deferred release decision without recalculating the version."
 
 inputs:
   release-decision:
@@ -13,6 +13,10 @@ inputs:
     description: "Whether to close resolved issues authorized by the release decision."
     required: false
     default: "true"
+  draft:
+    description: "Create or reuse a draft without closing issues. Set to false to publish an existing matching draft or create a public release."
+    required: false
+    default: 'false'
 
 outputs:
   version:
@@ -20,7 +24,12 @@ outputs:
   tag:
     description: "The decided tag, or empty when the decision creates no release."
   outcome:
-    description: "'created', 'already-released' (a release for the decided tag already points at the decided commit), 'commit-already-released' (another release already points at the commit; the decided tag was not created), or 'not-requested' (the decision creates no release, e.g. prerelease, already-released, batched)."
+    description: >-
+      'created' (a public release was created), 'draft-created' (a draft was created),
+      'draft-exists' (the matching draft was reused), 'published-draft' (the matching draft was published),
+      'already-released' (a release for the decided tag already points at the decided commit),
+      'commit-already-released' (another release already points at the commit; the decided tag was not published),
+      or 'not-requested' (the decision creates no release, e.g. pull-request prerelease, already-released, batched).
 
 runs:
   using: "node24"

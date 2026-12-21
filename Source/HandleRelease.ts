@@ -27,7 +27,7 @@ export class HandleRelease {
         readonly _deferred: boolean = false) {
     }
 
-    async run(): Promise<ReleaseOutcome> {
+    async run({ draft }: { draft?: boolean } = {}): Promise<ReleaseOutcome> {
         if (this._deferred) {
             this._logger.info('Release creation is deferred - the finalize action (Cratis/release-action/finalize) creates the release from the release-decision output.');
             return 'deferred';
@@ -45,33 +45,61 @@ export class HandleRelease {
             return 'not-requested';
         }
 
-        return this.createRelease(decision);
+        return this.handleRelease(decision, draft);
     }
 
-    private async createRelease(decision: ReleaseDecision): Promise<ReleaseOutcome> {
+    private async handleRelease(decision: ReleaseDecision, draftRequested?: boolean): Promise<ReleaseOutcome> {
         const tag = decision.tag;
         const targetCommitish = decision.targetCommitish || this._context.sha;
 
-        // The version can already be taken: by this commit when a parallel job got there first, or by another
-        // commit when a concurrent run worked out the same version and created its release first. Only the first
-        // is safe to skip - the second has to fail the run, or it goes on as though it had released.
         const existingTarget = await this._releases.targetOf(tag);
         if (existingTarget !== undefined) {
-            if (existingTarget !== targetCommitish) {
-                throw new VersionClaimedByAnotherCommit(tag, existingTarget, targetCommitish);
-            }
-
-            this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
-            await this.closeIssuesResolvedByExistingRelease(tag, decision);
-            return 'already-released';
+            return this.handlePublishedRelease(decision, existingTarget, targetCommitish, draftRequested);
         }
 
-        if (await this._releases.existsForSha(targetCommitish)) {
+        // Only finalize passes a draft preference. The post step still goes straight to release creation.
+        const draft = draftRequested === undefined ? undefined : await this.matchingDraftFor(tag, targetCommitish);
+        if (draft && draftRequested) return 'draft-exists';
+
+        // A matching draft must not count as an already published release of this commit.
+        if (await this._releases.existsForSha(targetCommitish, draft !== undefined)) {
             this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
             return 'commit-already-released';
         }
 
-        this._logger.info(`Creating release '${tag}' for commit '${targetCommitish}'.`);
+        if (draft) {
+            const publishedNotes = await this._releases.publishDraft(draft, decision.isPrerelease);
+            await this.closeIssuesResolvedByExistingRelease(tag, decision, publishedNotes);
+            return 'published-draft';
+        }
+
+        return this.createRelease(decision, targetCommitish, draftRequested);
+    }
+
+    private async handlePublishedRelease(decision: ReleaseDecision, existingTarget: string, targetCommitish: string, draftRequested?: boolean): Promise<ReleaseOutcome> {
+        const tag = decision.tag;
+        // A parallel run may have used this version. A rerun can only accept a release at the decided commit.
+        if (existingTarget !== targetCommitish) {
+            throw new VersionClaimedByAnotherCommit(tag, existingTarget, targetCommitish);
+        }
+
+        this._logger.warn(`A release for '${tag}' already exists for this commit - skipping.`);
+        if (!draftRequested) await this.closeIssuesResolvedByExistingRelease(tag, decision);
+        return 'already-released';
+    }
+
+    private async matchingDraftFor(tag: string, targetCommitish: string) {
+        const draft = await this._releases.draftFor(tag);
+        if (draft && draft.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+            throw new VersionClaimedByAnotherCommit(tag, draft.targetCommitish, targetCommitish);
+        }
+        return draft;
+    }
+
+    private async createRelease(decision: ReleaseDecision, targetCommitish: string, draft: boolean = false): Promise<ReleaseOutcome> {
+        const tag = decision.tag;
+        const releaseKind = draft ? 'draft release' : 'release';
+        this._logger.info(`Creating ${releaseKind} '${tag}' for commit '${targetCommitish}'.`);
 
         const notes = ReleaseNotes.withoutComments(decision.releaseNotes);
 
@@ -85,8 +113,14 @@ export class HandleRelease {
             // counts as no notes.
             generateNotes: notes.trim() === '',
             isPrerelease: decision.isPrerelease,
-            targetCommitish
+            targetCommitish,
+            ...(draft ? { draft } : {})
         });
+
+        if (draft) {
+            this._logger.info('GitHub draft release created.');
+            return 'draft-created';
+        }
 
         this._logger.info('GitHub release created.');
 
@@ -99,7 +133,7 @@ export class HandleRelease {
      * the published release also names are closed, so a re-run with different notes cannot close an issue the
      * release never mentioned.
      */
-    private async closeIssuesResolvedByExistingRelease(tag: string, decision: ReleaseDecision): Promise<void> {
+    private async closeIssuesResolvedByExistingRelease(tag: string, decision: ReleaseDecision, publishedNotes?: string): Promise<void> {
         if (!this._closeResolvedIssues) {
             return;
         }
@@ -109,19 +143,18 @@ export class HandleRelease {
             return;
         }
 
-        let published: string | undefined;
         try {
-            published = await this._releases.notesOf(tag);
+            publishedNotes ??= await this._releases.notesOf(tag);
         } catch (ex) {
             this._logger.warn(ex);
         }
 
-        if (published === undefined) {
+        if (publishedNotes === undefined) {
             this._logger.warn(`Could not read the notes of release '${tag}' - leaving its resolved issues as they are.`);
             return;
         }
 
-        const named = new Set(ResolvedIssues.in(ReleaseNotes.withoutComments(published)));
+        const named = new Set(ResolvedIssues.in(ReleaseNotes.withoutComments(publishedNotes)));
         const unnamed = decided.filter(issue => !named.has(issue));
         if (unnamed.length > 0) {
             this._logger.warn(`Leaving ${unnamed.map(issue => `#${issue}`).join(', ')} open: the published release '${tag}' does not name them as resolved.`);

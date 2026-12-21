@@ -17,7 +17,7 @@ export class FinalizeRelease {
         readonly _closeResolvedIssues: boolean) {
     }
 
-    async run(rawPayload: string): Promise<{ version: string; tag: string; outcome: ReleaseOutcome }> {
+    async run(rawPayload: string, draft: boolean = false): Promise<{ version: string; tag: string; outcome: ReleaseOutcome }> {
         const { owner, repo } = this._context.repo;
         const decision = ReleaseDecisionPayload.decode(rawPayload, `${owner}/${repo}`);
         const pullRequests = decision.pullRequests?.map(number => `#${number}`).join(', ');
@@ -33,7 +33,7 @@ export class FinalizeRelease {
             this._issues,
             this._context,
             this._logger,
-            this._closeResolvedIssues).run();
+            this._closeResolvedIssues).run({ draft });
 
         return { version: decision.version, tag: decision.tag, outcome };
     }

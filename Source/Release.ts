@@ -14,4 +14,5 @@ export type Release = {
 
     isPrerelease: boolean;
     targetCommitish: string;
+    draft?: boolean;
 };
