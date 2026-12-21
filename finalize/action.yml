@@ -16,15 +16,17 @@ inputs:
   draft:
     description: >-
       Set to 'true' to create or reuse the single draft for the decided tag without closing issues; the draft's id is
-      the `release-id` output. Omitted or 'false' behaves as finalize did before drafts (v1.7.x): no draft lookup, the
-      public release is created. Cannot be combined with `release-id`.
+      the `release-id` output. Omitted behaves as finalize did before drafts (v1.7.x): no draft lookup, the
+      public release is created. An explicit 'false' fails unless `release-id` is set; use `release-id` to publish a
+      draft. Cannot be combined with `release-id` when 'true'.
     required: false
     default: ''
   release-id:
     description: >-
       The `release-id` output of the draft step. Publishes exactly that release after verifying it is a draft for the
-      decided tag and commit; fails, without creating a release, if it is missing or does not match. A release that is
-      already published at the decided tag and commit reports 'already-released' and still closes authorized issues.
+      decided tag and commit and is listed with them among the tag's drafts; fails, without creating a release, if it is
+      missing, does not match, or another release already exists for the commit. The same release already published at
+      the decided tag and commit reports 'already-released' and still closes authorized issues.
     required: false
     default: ''
 
@@ -39,8 +41,8 @@ outputs:
     description: >-
       'created' (a public release was created), 'draft-created' (a draft was created),
       'draft-exists' (the matching draft was reused), 'published-draft' (the draft named by `release-id` was published),
-      'already-released' (a release for the decided tag already points at the decided commit),
-      'commit-already-released' (another release already points at the commit; the decided tag was not published),
+      'already-released' (a release for the decided tag already points at the decided commit; with `release-id`, the supplied release itself),
+      'commit-already-released' (another release already points at the commit; the decided tag was not published; never reported with `release-id`),
       or 'not-requested' (the decision creates no release, e.g. pull-request prerelease, already-released, batched).
 
 runs:

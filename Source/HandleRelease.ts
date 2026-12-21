@@ -13,7 +13,10 @@ import { VersionClaimedByAnotherCommit } from './VersionClaimedByAnotherCommit';
 
 /** What a run was asked to do about drafts. */
 export type ReleaseOptions = {
-    /** `true` to create or reuse a draft. Omitted or `false` keeps the behavior from before drafts existed. */
+    /**
+     * `true` to create or reuse a draft. Omitted keeps the behavior from before drafts existed. An explicit `false`
+     * is only accepted together with `releaseId`.
+     */
     draft?: boolean;
 
     /** The id of the draft to publish. */
@@ -58,6 +61,10 @@ export class HandleRelease {
     async runDetailed({ draft, releaseId }: ReleaseOptions = {}): Promise<ReleaseResult> {
         if (draft === true && releaseId !== undefined) {
             throw new Error("The 'release-id' input publishes an existing draft and cannot be combined with draft: 'true'.");
+        }
+
+        if (draft === false && releaseId === undefined) {
+            throw new Error("An explicit draft: 'false' without the 'release-id' input does not publish a draft. To publish the draft verified earlier, set the 'release-id' input to the draft step's 'release-id' output; to keep the behavior from before drafts existed, omit the 'draft' input.");
         }
 
         if (this._deferred) {
@@ -127,7 +134,8 @@ export class HandleRelease {
     /**
      * Publishes the release with exactly this id, never a different one and never a new one: when the release is
      * gone or is not the decided tag at the decided commit, creating a public release would ship without the
-     * assets verified on the draft.
+     * assets verified on the draft. Anything but publishing that draft fails, except a rerun finding the same id
+     * already public at the decided tag and commit, which reports `already-released` with that id.
      */
     private async publishRelease(decision: ReleaseDecision, targetCommitish: string, releaseId: number): Promise<ReleaseResult> {
         const tag = decision.tag;
@@ -135,11 +143,17 @@ export class HandleRelease {
         if (!release.draft) return this.recoverPublishedRelease(decision, targetCommitish, releaseId);
 
         const drafts = await this._releases.draftsFor(tag);
-        this.rejectAmbiguousDrafts(tag, drafts.some(draft => draft.id === releaseId) ? drafts : [...drafts, { id: releaseId, tag, targetCommitish }]);
+        const listed = drafts.find(draft => draft.id === releaseId);
+        if (!listed) {
+            throw new Error(`Release ${releaseId} is a draft for '${tag}' but is not among the draft releases listed for that tag - not publishing it.`);
+        }
+        if (listed.tag !== release.tag || listed.targetCommitish.toLowerCase() !== release.targetCommitish.toLowerCase()) {
+            throw new Error(`The draft listing for '${tag}' (tag '${listed.tag}', target '${listed.targetCommitish}') does not match release ${releaseId} (tag '${release.tag}', target '${release.targetCommitish}') - not publishing it.`);
+        }
+        this.rejectAmbiguousDrafts(tag, drafts);
 
-        if (await this._releases.existsForSha(targetCommitish, true)) {
-            this._logger.warn(`A release for commit '${targetCommitish}' already exists - skipping.`);
-            return { outcome: 'commit-already-released', releaseId };
+        if (await this._releases.existsForSha(targetCommitish, true, true)) {
+            throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
 
         this._logger.info(`Publishing draft release '${tag}' (ID ${releaseId}).`);
@@ -159,7 +173,8 @@ export class HandleRelease {
             throw new Error(`Release ${releaseId} is for tag '${release.tag}', not the decided tag '${tag}' - not publishing it.`);
         }
 
-        if (release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
+        // A published release's stored target proves nothing about its tag; recovery checks the tag itself.
+        if (release.draft && release.targetCommitish.toLowerCase() !== targetCommitish.toLowerCase()) {
             throw new VersionClaimedByAnotherCommit(tag, release.targetCommitish, targetCommitish);
         }
 

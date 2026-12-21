@@ -41111,8 +41111,8 @@ class Releases {
      * The commit a release points at. This action always creates releases with a commit, but a release created by
      * hand records the branch it was cut from - `main` - and only its tag says which commit that was.
      */
-    async commitOf(tag, targetCommitish) {
-        if (commitSha.test(targetCommitish))
+    async commitOf(tag, targetCommitish, byTag = false) {
+        if (!byTag && commitSha.test(targetCommitish))
             return targetCommitish;
         try {
             return await this.resolveReleaseTag(tag);
@@ -41145,14 +41145,14 @@ class Releases {
             throw ex;
         }
     }
-    async existsForSha(sha, publishedOnly = false) {
-        const existing = await this.findReleaseForSha(sha, publishedOnly);
+    async existsForSha(sha, publishedOnly = false, byTag = false) {
+        const existing = await this.findReleaseForSha(sha, publishedOnly, byTag);
         if (!existing)
             return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
-    async findReleaseForSha(sha, publishedOnly) {
+    async findReleaseForSha(sha, publishedOnly, byTag) {
         // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
         // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
         const normalizedSha = sha.toLowerCase();
@@ -41161,7 +41161,7 @@ class Releases {
             if (publishedOnly && release.draft)
                 continue;
             try {
-                const target = await this.targetForDuplicateCheck(release);
+                const target = await this.targetForDuplicateCheck(release, byTag);
                 if (target?.toLowerCase() === normalizedSha)
                     return release;
             }
@@ -41173,9 +41173,9 @@ class Releases {
             throw unresolved;
         return undefined;
     }
-    async targetForDuplicateCheck(release) {
+    async targetForDuplicateCheck(release, byTag) {
         try {
-            const target = await this.commitOf(release.tag_name, release.target_commitish);
+            const target = await this.commitOf(release.tag_name, release.target_commitish, byTag);
             if (target === undefined && !release.draft) {
                 if (!this._missingTagRefs.has(release.tag_name))
                     throw new Error(unresolvedTagMessage(release.tag_name));
@@ -41259,17 +41259,18 @@ class Releases {
     async publishDraft(draft, isPrerelease) {
         const { owner, repo } = this._context.repo;
         const makeLatest = await this.makeLatestFor({ tag: draft.tag, isPrerelease }, 'publishing');
+        // Checked before claiming the tag so a mismatch writes nothing, and again right before publishing.
+        await this.ensureStillDraft(draft);
         await this.claimTag(draft);
+        await this.ensureStillDraft(draft);
         let body;
         try {
             const { data } = await this._octokit.repos.updateRelease({
                 owner,
                 repo,
                 release_id: draft.id,
-                tag_name: draft.tag,
                 draft: false,
                 prerelease: isPrerelease,
-                target_commitish: draft.targetCommitish,
                 ...(makeLatest ? { make_latest: makeLatest } : {})
             });
             Releases.ensurePublishedAsDecided(draft, data);
@@ -41282,6 +41283,19 @@ class Releases {
         }
         await this.ensurePublishedTagMatches(draft);
         return body;
+    }
+    /** Publishing changes nothing about the tag or target, so the release must still be the draft that was verified. */
+    async ensureStillDraft(draft) {
+        const current = await this.releaseById(draft.id);
+        if (!current)
+            throw new Error(`Release ${draft.id} was not found when about to publish it - not publishing '${draft.tag}'.`);
+        if (!current.draft)
+            throw new Error(`Release ${draft.id} is no longer a draft - not publishing '${draft.tag}'.`);
+        if (current.tag !== draft.tag)
+            throw new Error(`Release ${draft.id} is for tag '${current.tag}', not the decided tag '${draft.tag}' - not publishing it.`);
+        if (current.targetCommitish.toLowerCase() !== draft.targetCommitish.toLowerCase()) {
+            throw new VersionClaimedByAnotherCommit(draft.tag, current.targetCommitish, draft.targetCommitish);
+        }
     }
     /** The publish response must describe the decided release; each mismatch says what is known about the release. */
     static ensurePublishedAsDecided(draft, data) {
