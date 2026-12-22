@@ -224,20 +224,21 @@ export class Releases implements IReleases {
         }
     }
 
-    async existsForSha(sha: string, publishedOnly = false, byTag = false): Promise<boolean> {
-        const existing = await this.findReleaseForSha(sha, publishedOnly, byTag);
+    async existsForSha(sha: string, publishedOnly = false, byTag = false, excludedId?: number): Promise<boolean> {
+        const isCandidate = (release: ExistingRelease) =>
+            (!publishedOnly || !release.draft) && (excludedId === undefined || release.id !== excludedId);
+        const existing = await this.findReleaseForSha(sha, byTag, isCandidate);
         if (!existing) return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
 
-    private async findReleaseForSha(sha: string, publishedOnly: boolean, byTag: boolean): Promise<ExistingRelease | undefined> {
-        // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
-        // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
+    private async findReleaseForSha(sha: string, byTag: boolean, isCandidate: (release: ExistingRelease) => boolean): Promise<ExistingRelease | undefined> {
+        // Defer resolution failures until no match is found: an unresolved release cannot be ruled out.
         const normalizedSha = sha.toLowerCase();
         let unresolved: Error | undefined;
         for await (const release of this.listedReleases()) {
-            if (publishedOnly && release.draft) continue;
+            if (!isCandidate(release)) continue;
             try {
                 const target = await this.targetForDuplicateCheck(release, byTag);
                 if (target?.toLowerCase() === normalizedSha) return release;
@@ -252,16 +253,31 @@ export class Releases implements IReleases {
     private async targetForDuplicateCheck(release: ExistingRelease, byTag: boolean): Promise<string | undefined> {
         try {
             const target = await this.commitOf(release.tag_name, release.target_commitish, byTag);
-            if (target === undefined && !release.draft) {
-                if (!this._missingTagRefs.has(release.tag_name)) throw new Error(unresolvedTagMessage(release.tag_name));
-                this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);
-            }
-            return target;
+            if (target !== undefined) return target;
+            if (byTag || !release.draft) return this.targetWithoutReleaseTag(release);
+            return undefined;
         } catch (cause) {
             if (!(cause instanceof NonCommitReleaseTag)) throw cause;
             this._logger.warn(`Skipping ${releaseLabel(release)}: its tag points to a Git ${cause.objectType}, not a commit.`);
             return undefined;
         }
+    }
+
+    private async targetWithoutReleaseTag(release: ExistingRelease): Promise<string | undefined> {
+        // Only a missing ref permits fallback, not a missing object behind an existing annotated tag.
+        if (!this._missingTagRefs.has(release.tag_name)) throw new Error(unresolvedTagMessage(release.tag_name));
+        if (release.draft) return this.resolveDraftTarget(release.target_commitish);
+        this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);
+        return undefined;
+    }
+
+    private async resolveDraftTarget(target: string): Promise<string> {
+        if (commitSha.test(target)) return target;
+
+        const { owner, repo } = this._context.repo;
+        const { data } = await this._octokit.repos.getCommit({ owner, repo, ref: target });
+        if (!commitSha.test(data.sha)) throw new Error(`Could not resolve target '${target}' to a commit.`);
+        return data.sha;
     }
 
     async releasedVersionFor(sha: string): Promise<ReleasedVersion | undefined> {

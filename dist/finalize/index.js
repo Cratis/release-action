@@ -39615,6 +39615,11 @@ const dist_src_Octokit = Octokit.plugin(requestLog, legacyRestEndpointMethods, p
 );
 
 
+;// CONCATENATED MODULE: ./Source/ReleaseAlreadyExistsForCommit.ts
+/** Identifies a confirmed duplicate without changing the Error name rendered by the action. */
+class ReleaseAlreadyExistsForCommit extends Error {
+}
+
 ;// CONCATENATED MODULE: ./Source/ReleaseNotes.ts
 // Copyright (c) Cratis. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
@@ -40028,6 +40033,7 @@ class VersionClaimedByAnotherCommit extends Error {
 
 
 
+
 /**
  * Creates the GitHub release in the post step or finalize action, using the decision the main step recorded.
  *
@@ -40142,8 +40148,8 @@ class HandleRelease {
             throw new Error(`The draft listing for '${tag}' (tag '${listed.tag}', target '${listed.targetCommitish}') does not match release ${releaseId} (tag '${release.tag}', target '${release.targetCommitish}') - not publishing it.`);
         }
         this.rejectAmbiguousDrafts(tag, drafts);
-        if (await this._releases.existsForSha(targetCommitish, true, true)) {
-            throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
+        if (await this._releases.existsForSha(targetCommitish, false, true, releaseId)) {
+            throw new ReleaseAlreadyExistsForCommit(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
         this._logger.info(`Publishing draft release '${tag}' (ID ${releaseId}).`);
         const draft = { id: releaseId, tag, targetCommitish };
@@ -40768,20 +40774,20 @@ class Releases {
             throw ex;
         }
     }
-    async existsForSha(sha, publishedOnly = false, byTag = false) {
-        const existing = await this.findReleaseForSha(sha, publishedOnly, byTag);
+    async existsForSha(sha, publishedOnly = false, byTag = false, excludedId) {
+        const isCandidate = (release) => (!publishedOnly || !release.draft) && (excludedId === undefined || release.id !== excludedId);
+        const existing = await this.findReleaseForSha(sha, byTag, isCandidate);
         if (!existing)
             return false;
         this._logger.info(`A release already exists for commit '${sha}': ${existing.tag_name}`);
         return true;
     }
-    async findReleaseForSha(sha, publishedOnly, byTag) {
-        // A recorded full SHA is definitive without a tag lookup. A missing ref or a tag pointing to a
-        // blob or tree cannot match. A branch can move, so defer other tag resolution failures until no match is found.
+    async findReleaseForSha(sha, byTag, isCandidate) {
+        // Defer resolution failures until no match is found: an unresolved release cannot be ruled out.
         const normalizedSha = sha.toLowerCase();
         let unresolved;
         for await (const release of this.listedReleases()) {
-            if (publishedOnly && release.draft)
+            if (!isCandidate(release))
                 continue;
             try {
                 const target = await this.targetForDuplicateCheck(release, byTag);
@@ -40799,12 +40805,11 @@ class Releases {
     async targetForDuplicateCheck(release, byTag) {
         try {
             const target = await this.commitOf(release.tag_name, release.target_commitish, byTag);
-            if (target === undefined && !release.draft) {
-                if (!this._missingTagRefs.has(release.tag_name))
-                    throw new Error(unresolvedTagMessage(release.tag_name));
-                this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);
-            }
-            return target;
+            if (target !== undefined)
+                return target;
+            if (byTag || !release.draft)
+                return this.targetWithoutReleaseTag(release);
+            return undefined;
         }
         catch (cause) {
             if (!(cause instanceof NonCommitReleaseTag))
@@ -40812,6 +40817,24 @@ class Releases {
             this._logger.warn(`Skipping ${releaseLabel(release)}: its tag points to a Git ${cause.objectType}, not a commit.`);
             return undefined;
         }
+    }
+    async targetWithoutReleaseTag(release) {
+        // Only a missing ref permits fallback, not a missing object behind an existing annotated tag.
+        if (!this._missingTagRefs.has(release.tag_name))
+            throw new Error(unresolvedTagMessage(release.tag_name));
+        if (release.draft)
+            return this.resolveDraftTarget(release.target_commitish);
+        this._logger.warn(`Skipping ${releaseLabel(release)}: its tag no longer exists, so it cannot point at this commit.`);
+        return undefined;
+    }
+    async resolveDraftTarget(target) {
+        if (commitSha.test(target))
+            return target;
+        const { owner, repo } = this._context.repo;
+        const { data } = await this._octokit.repos.getCommit({ owner, repo, ref: target });
+        if (!commitSha.test(data.sha))
+            throw new Error(`Could not resolve target '${target}' to a commit.`);
+        return data.sha;
     }
     async releasedVersionFor(sha) {
         const tags = await this.publishedTagsFor(sha);

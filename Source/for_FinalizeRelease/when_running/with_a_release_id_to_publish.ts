@@ -1,3 +1,4 @@
+import sinon from 'sinon';
 import { beforeEach, describe, it } from 'vitest';
 
 import { FinalizeRelease } from '../../FinalizeRelease';
@@ -38,5 +39,27 @@ describe.each([
 
     it('should report the published draft and its id', () => {
         result.should.deep.equal({ version: '1.2.4', tag: 'v1.2.4', outcome: 'published-draft', releaseId: 255 });
+    });
+});
+
+describe('when publishing by release-id and another draft has its release tag at a different commit', () => {
+    let run: ReturnType<typeof aFinalizeRunWithGitHub>;
+    let result: Awaited<ReturnType<FinalizeRelease['run']>>;
+
+    beforeEach(async () => {
+        run = aFinalizeRunWithGitHub(undefined, 255);
+        const selected = aDraftRelease();
+        run.github.setReleasePages([[selected], [aDraftRelease({ id: 256, tag_name: 'v1.2.3' })]]);
+        run.github.getRef.withArgs(sinon.match({ ref: 'tags/v1.2.3' })).resolves({ data: { object: { type: 'commit', sha: 'c'.repeat(40) } } });
+        run.github.updateRelease.resolves({ data: { ...selected, draft: false } });
+        result = await run.run(decide());
+    });
+
+    it('should publish the selected draft without counting it as its own competitor', () => {
+        result.should.deep.include({ outcome: 'published-draft', releaseId: 255 });
+    });
+
+    it('should fetch each release page only once', () => {
+        run.github.listReleases.callCount.should.equal(2);
     });
 });

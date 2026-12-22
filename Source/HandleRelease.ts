@@ -3,6 +3,7 @@ import { IIssues } from './IIssues';
 import { ILogger } from './ILogger';
 import { IReleaseDecisions } from './IReleaseDecisions';
 import { IReleases } from './IReleases';
+import { ReleaseAlreadyExistsForCommit } from './ReleaseAlreadyExistsForCommit';
 import { ReleaseDecision } from './ReleaseDecision';
 import { ReleaseDraft } from './ReleaseDraft';
 import { ReleaseNotes } from './ReleaseNotes';
@@ -152,8 +153,8 @@ export class HandleRelease {
         }
         this.rejectAmbiguousDrafts(tag, drafts);
 
-        if (await this._releases.existsForSha(targetCommitish, true, true)) {
-            throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
+        if (await this._releases.existsForSha(targetCommitish, false, true, releaseId)) {
+            throw new ReleaseAlreadyExistsForCommit(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
 
         this._logger.info(`Publishing draft release '${tag}' (ID ${releaseId}).`);
