@@ -39615,6 +39615,11 @@ const dist_src_Octokit = Octokit.plugin(requestLog, legacyRestEndpointMethods, p
 );
 
 
+;// CONCATENATED MODULE: ./Source/ReleaseAlreadyExistsForCommit.ts
+/** Identifies a confirmed duplicate without changing the Error name rendered by the action. */
+class ReleaseAlreadyExistsForCommit extends Error {
+}
+
 ;// CONCATENATED MODULE: ./Source/ReleaseNotes.ts
 // Copyright (c) Cratis. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
@@ -40028,6 +40033,7 @@ class VersionClaimedByAnotherCommit extends Error {
 
 
 
+
 /**
  * Creates the GitHub release in the post step or finalize action, using the decision the main step recorded.
  *
@@ -40143,7 +40149,7 @@ class HandleRelease {
         }
         this.rejectAmbiguousDrafts(tag, drafts);
         if (await this._releases.existsForSha(targetCommitish, false, true, releaseId)) {
-            throw new Error(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
+            throw new ReleaseAlreadyExistsForCommit(`Another release already exists for commit '${targetCommitish}', so draft release ${releaseId} for '${tag}' was not published.`);
         }
         this._logger.info(`Publishing draft release '${tag}' (ID ${releaseId}).`);
         const draft = { id: releaseId, tag, targetCommitish };

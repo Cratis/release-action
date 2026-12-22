@@ -1,6 +1,7 @@
 import sinon from 'sinon';
 import { beforeEach, describe, it } from 'vitest';
 
+import { ReleaseAlreadyExistsForCommit } from '../../ReleaseAlreadyExistsForCommit';
 import { decide, decidedSha } from '../given/a_finalize_run';
 import { aDraftRelease, aFinalizeRunWithGitHub } from '../given/a_finalize_run_with_github';
 
@@ -27,8 +28,12 @@ describe.each([
         failure = await run.run(decide()).then(() => undefined, (error: unknown) => error);
     });
 
-    it('should refuse to publish the selected draft', () => {
-        (failure instanceof Error).should.be.true;
+    it('should fail because another release targets the commit', () => {
+        (failure instanceof ReleaseAlreadyExistsForCommit).should.be.true;
+    });
+
+    it('should not claim the release tag', () => {
+        run.github.createRef.called.should.be.false;
     });
 
     it('should not update the draft', () => {
@@ -54,7 +59,15 @@ describe('when publishing by release-id and the target of a draft under another 
         (failure instanceof Error && failure.cause === notFound).should.be.true;
     });
 
+    it('should not report a duplicate release', () => {
+        (failure instanceof ReleaseAlreadyExistsForCommit).should.be.false;
+    });
+
     it('should not claim the release tag', () => {
         run.github.createRef.called.should.be.false;
+    });
+
+    it('should not update the draft', () => {
+        run.github.updateRelease.called.should.be.false;
     });
 });
