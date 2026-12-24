@@ -42,6 +42,7 @@ describe('when running the main step for a pull request read from GitHub', () =>
         result.shouldCreateRelease.should.be.false;
         result.reason.should.equal('error');
         result.releaseNotes.should.equal('');
+        (result.explanation ?? '').should.equal(result.failureMessage);
         (result.failureMessage ?? '').should.contain('#1').and.contain(edited.unavailableReason).and.contain('release-notes');
     });
 

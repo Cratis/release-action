@@ -40466,8 +40466,10 @@ class HandleVersion {
         const verified = versionInfo.isPrerelease || this.isFromItsClosingEvent(pullRequest)
             ? { pullRequests: [pullRequest] }
             : await this.withDescriptionsAtMerge([pullRequest]);
-        if ('failureMessage' in verified)
-            return { ...nothingToRelease('error'), failureMessage: verified.failureMessage };
+        if ('failureMessage' in verified) {
+            const { failureMessage } = verified;
+            return { ...nothingToRelease('error'), failureMessage, explanation: failureMessage };
+        }
         const [released] = verified.pullRequests;
         return {
             shouldPublish: true,
