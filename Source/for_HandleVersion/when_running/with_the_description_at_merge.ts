@@ -4,6 +4,7 @@
 import { beforeEach, describe, it } from 'vitest';
 
 import { PullRequest } from '../../PullRequest';
+import { ReleaseDecision } from '../../ReleaseDecision';
 import { a_batched_main_step } from '../given/a_batched_main_step';
 
 const edited = { unavailableReason: 'the last edit was at or after the merge' };
@@ -102,5 +103,48 @@ describe('when running the main step for a batch', () => {
         context.pullRequests.getDescriptionAtMerge = async () => edited;
         const result = await context.handler().run();
         result.reason.should.equal('batched');
+    });
+});
+
+describe('when running the main step for a batch holding a revert', () => {
+    let context: a_batched_main_step;
+
+    const release = async (revertLabels: string[], verified: boolean): Promise<ReleaseDecision> => {
+        const reverted = context.merged(1, ['patch'], 90);
+        const revert = { ...context.merged(2, revertLabels), body: 'Reverts cratis/release-action#1' };
+        const other = context.merged(3);
+        context.pending.get.resolves({ pullRequests: [reverted, revert, other], fallback: false });
+        context.pullRequests.getDescriptionAtMerge = async number =>
+            number === 2 && !verified ? edited : { body: [reverted, revert, other][number - 1].body ?? '' };
+        context.context = { ...context.context, eventName: 'workflow_dispatch' };
+        return await context.handler().run();
+    };
+
+    beforeEach(() => {
+        context = new a_batched_main_step();
+    });
+
+    it.each([['patch'], ['no-release']])('should leave out the reverted change when the description of the %s revert is verified', async label => {
+        const result = await release([label], true);
+        result.shouldPublish.should.be.true;
+        (result.pullRequests ?? []).should.deep.equal([3]);
+    });
+
+    it.each([['patch'], ['no-release']])('should fail without publishing when the description of the %s revert cannot be verified', async label => {
+        const result = await release([label], false);
+        result.shouldPublish.should.be.false;
+        result.reason.should.equal('error');
+        (result.failureMessage ?? '').should.contain('PR #2');
+    });
+
+    it('should keep a change pending when the only revert of it cannot be verified', async () => {
+        const reverted = context.merged(1);
+        context.pending.get.resolves({
+            pullRequests: [reverted, { ...context.merged(2), body: 'Reverts cratis/release-action#1' }], fallback: false
+        });
+        context.pullRequests.getDescriptionAtMerge = async () => edited;
+        const result = await context.handler().run();
+        result.reason.should.equal('batched');
+        (result.pullRequests ?? []).should.deep.equal([1, 2]);
     });
 });

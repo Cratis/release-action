@@ -30,6 +30,11 @@ export class AggregatedReleaseNotes {
             !isFromDependabot(pullRequest) && !this.intents(pullRequest, options).includes('no-release'));
     }
 
+    /** The pull requests whose description says that they revert an earlier one in the same range. */
+    static reverts(pullRequests: PullRequest[], repository: string): PullRequest[] {
+        return pullRequests.filter((pullRequest, index) => this.findReverted(pullRequests.slice(0, index), pullRequest, repository));
+    }
+
     private static netEffects(pullRequests: PullRequest[], repository: string): PullRequest[] {
         const effects = new Map<number, { root: number; sign: number }>();
         const totals = new Map<number, number>();

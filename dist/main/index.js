@@ -40067,6 +40067,10 @@ class AggregatedReleaseNotes {
         }
         return this.netEffects(pullRequests, repository).filter(pullRequest => !isFromDependabot(pullRequest) && !this.intents(pullRequest, options).includes('no-release'));
     }
+    /** The pull requests whose description says that they revert an earlier one in the same range. */
+    static reverts(pullRequests, repository) {
+        return pullRequests.filter((pullRequest, index) => this.findReverted(pullRequests.slice(0, index), pullRequest, repository));
+    }
     static netEffects(pullRequests, repository) {
         const effects = new Map();
         const totals = new Map();
@@ -40317,7 +40321,9 @@ class HandleVersion {
         if (pending.fallback)
             return await this.decideFromPullRequest();
         const { owner, repo } = this._context.repo;
-        const included = AggregatedReleaseNotes.included(pending.pullRequests, `${owner}/${repo}`, this._inputs);
+        const repository = `${owner}/${repo}`;
+        const { pullRequests, unverifiedReverts } = await this.withVerifiedReverts(pending.pullRequests, repository);
+        const included = AggregatedReleaseNotes.included(pullRequests, repository, this._inputs);
         if (!included.length)
             return this.skipPending(included, 'nothing-pending', 'Nothing is pending for release since the latest stable release tag.');
         this.warnForMissingLabels(included);
@@ -40328,7 +40334,7 @@ class HandleVersion {
         const held = this.holdPending(included, eventPullRequest);
         if (held)
             return held;
-        return await this.decideBatchVersion(included, bump, upper);
+        return await this.decideBatchVersion(included, unverifiedReverts, bump, upper);
     }
     holdPending(included, eventPullRequest) {
         const manual = this._context.eventName === 'workflow_dispatch';
@@ -40353,7 +40359,7 @@ class HandleVersion {
         this._logger.error(failureMessage);
         return { ...this.skipPending(included, 'error', failureMessage), failureMessage };
     }
-    async decideBatchVersion(included, bump, upper) {
+    async decideBatchVersion(included, unverifiedReverts, bump, upper) {
         if (!this._versions.nextVersionFor)
             throw new Error('Batch version selection is unavailable.');
         const versionInfo = await this._versions.nextVersionFor(bump, upper);
@@ -40364,7 +40370,8 @@ class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
-        const verified = await this.withDescriptionsAtMerge(included);
+        const reverts = unverifiedReverts.filter(revert => !included.some(({ number }) => number === revert.number));
+        const verified = await this.withDescriptionsAtMerge([...included, ...reverts]);
         if ('failureMessage' in verified) {
             return { ...this.skipPending(included, 'error', verified.failureMessage), failureMessage: verified.failureMessage };
         }
@@ -40519,6 +40526,24 @@ class HandleVersion {
             + 'and reviewed text in the release-notes input.';
         this._logger.error(failureMessage);
         return { failureMessage };
+    }
+    /**
+     * A revert takes another pull request out of the release, so it only counts when the description said so at
+     * merge. A revert that cannot be verified is not applied: both pull requests stay pending, and the revert is
+     * returned so that nothing is released until someone has looked at it.
+     */
+    async withVerifiedReverts(pending, repository) {
+        const pullRequests = [...pending];
+        const unverifiedReverts = [];
+        for (const revert of AggregatedReleaseNotes.reverts(pending, repository)) {
+            const description = await this.getDescriptionAtMerge(revert.number);
+            const isVerified = 'body' in description;
+            const read = { ...revert, body: isVerified ? description.body : '' };
+            pullRequests[pending.indexOf(revert)] = read;
+            if (!isVerified)
+                unverifiedReverts.push(read);
+        }
+        return { pullRequests, unverifiedReverts };
     }
     async getDescriptionAtMerge(number) {
         const known = this._descriptionsAtMerge.get(number);

@@ -883,7 +883,9 @@ version empty or set it to `0.0.0`.
 
 The highest intent wins across PRs (`major` > `minor` > `patch`); multiple intents
 on a single PR are an error. Dependabot and `no-release` PRs are excluded, and
-revert pairs cancel out (a revert of a revert restores the original notes).
+revert pairs cancel out (a revert of a revert restores the original notes). A revert counts only when the
+[description at merge](#release-notes-are-the-description-at-merge) says so; if that cannot be verified, the
+batch fails instead of releasing with or without the reverted change.
 Unlabeled PRs contribute notes but no bump, with a warning naming each PR; if none
 has an intent the reason is `no-label` and the changes stay pending. One PR keeps
 its body verbatim; several PRs combine their Summary sections or unheaded lead

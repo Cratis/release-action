@@ -71,7 +71,9 @@ export class HandleVersion {
         if (pending.fallback) return await this.decideFromPullRequest();
 
         const { owner, repo } = this._context.repo;
-        const included = AggregatedReleaseNotes.included(pending.pullRequests, `${owner}/${repo}`, this._inputs);
+        const repository = `${owner}/${repo}`;
+        const { pullRequests, unverifiedReverts } = await this.withVerifiedReverts(pending.pullRequests, repository);
+        const included = AggregatedReleaseNotes.included(pullRequests, repository, this._inputs);
         if (!included.length) return this.skipPending(included, 'nothing-pending', 'Nothing is pending for release since the latest stable release tag.');
         this.warnForMissingLabels(included);
         const intents = included.flatMap(pullRequest => AggregatedReleaseNotes.intents(pullRequest, this._inputs));
@@ -80,7 +82,7 @@ export class HandleVersion {
 
         const held = this.holdPending(included, eventPullRequest);
         if (held) return held;
-        return await this.decideBatchVersion(included, bump, upper);
+        return await this.decideBatchVersion(included, unverifiedReverts, bump, upper);
     }
 
     private holdPending(included: PullRequest[], eventPullRequest: PullRequest | undefined): ReleaseDecision | undefined {
@@ -106,7 +108,7 @@ export class HandleVersion {
         return { ...this.skipPending(included, 'error', failureMessage), failureMessage };
     }
 
-    private async decideBatchVersion(included: PullRequest[], bump: 'major' | 'minor' | 'patch', upper: string): Promise<ReleaseDecision> {
+    private async decideBatchVersion(included: PullRequest[], unverifiedReverts: PullRequest[], bump: 'major' | 'minor' | 'patch', upper: string): Promise<ReleaseDecision> {
         if (!this._versions.nextVersionFor) throw new Error('Batch version selection is unavailable.');
         const versionInfo = await this._versions.nextVersionFor(bump, upper);
         if (!versionInfo.version) {
@@ -116,7 +118,8 @@ export class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
-        const verified = await this.withDescriptionsAtMerge(included);
+        const reverts = unverifiedReverts.filter(revert => !included.some(({ number }) => number === revert.number));
+        const verified = await this.withDescriptionsAtMerge([...included, ...reverts]);
         if ('failureMessage' in verified) {
             return { ...this.skipPending(included, 'error', verified.failureMessage), failureMessage: verified.failureMessage };
         }
@@ -289,6 +292,24 @@ export class HandleVersion {
             + 'and reviewed text in the release-notes input.';
         this._logger.error(failureMessage);
         return { failureMessage };
+    }
+
+    /**
+     * A revert takes another pull request out of the release, so it only counts when the description said so at
+     * merge. A revert that cannot be verified is not applied: both pull requests stay pending, and the revert is
+     * returned so that nothing is released until someone has looked at it.
+     */
+    private async withVerifiedReverts(pending: PullRequest[], repository: string): Promise<{ pullRequests: PullRequest[]; unverifiedReverts: PullRequest[] }> {
+        const pullRequests = [...pending];
+        const unverifiedReverts: PullRequest[] = [];
+        for (const revert of AggregatedReleaseNotes.reverts(pending, repository)) {
+            const description = await this.getDescriptionAtMerge(revert.number);
+            const isVerified = 'body' in description;
+            const read = { ...revert, body: isVerified ? description.body : '' };
+            pullRequests[pending.indexOf(revert)] = read;
+            if (!isVerified) unverifiedReverts.push(read);
+        }
+        return { pullRequests, unverifiedReverts };
     }
 
     private async getDescriptionAtMerge(number: number): Promise<MergeTimeDescription> {
