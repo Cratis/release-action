@@ -99,10 +99,12 @@ describe('when running the main step for a batch', () => {
     });
 
     it('should not read descriptions while the batch is waiting for the window', async () => {
+        let reads = 0;
         context.pending.get.resolves({ pullRequests: [context.merged(1)], fallback: false });
-        context.pullRequests.getDescriptionAtMerge = async () => edited;
+        context.pullRequests.getDescriptionAtMerge = async () => { reads++; return edited; };
         const result = await context.handler().run();
         result.reason.should.equal('batched');
+        reads.should.equal(0);
     });
 });
 
@@ -135,6 +137,38 @@ describe('when running the main step for a batch holding a revert', () => {
         result.shouldPublish.should.be.false;
         result.reason.should.equal('error');
         (result.failureMessage ?? '').should.contain('PR #2');
+    });
+
+    describe.each([['no-release'], ['patch'], []].map(labels => ({ labels })))('and an unverified revert with labels $labels restores a reverted change', ({ labels }) => {
+        let result: ReleaseDecision;
+
+        beforeEach(async () => {
+            context.pending.get.resolves({
+                pullRequests: [
+                    context.merged(1, ['patch'], 90),
+                    { ...context.merged(2), body: 'Reverts cratis/release-action#1' },
+                    { ...context.merged(3, labels), body: 'Reverts cratis/release-action#2' }
+                ], fallback: false
+            });
+            context.pullRequests.getDescriptionAtMerge = async number => number === 3 ? edited : { body: '' };
+            result = await context.handler().run();
+        });
+
+        it('should fail and name the revert', () => {
+            result.reason.should.equal('error');
+            (result.failureMessage ?? '').should.contain('PR #3 (a revert)');
+        });
+    });
+
+    it('should release when an unverified revert only concerns changes that are never released', async () => {
+        const reverted = { ...context.merged(1, []), user: { login: 'dependabot[bot]' } };
+        const revert = { ...context.merged(2, ['no-release']), body: 'Reverts cratis/release-action#1' };
+        const other = context.merged(3, ['patch'], 90);
+        context.pending.get.resolves({ pullRequests: [reverted, revert, other], fallback: false });
+        context.pullRequests.getDescriptionAtMerge = async number => number === 2 ? edited : { body: other.body ?? '' };
+        const result = await context.handler().run();
+        result.shouldPublish.should.be.true;
+        (result.pullRequests ?? []).should.deep.equal([3]);
     });
 
     it('should keep a change pending when the only revert of it cannot be verified', async () => {

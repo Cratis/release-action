@@ -21,32 +21,42 @@ export class AggregatedReleaseNotes {
     }
 
     static included(pullRequests: PullRequest[], repository: string, options: IReleaseOptions): PullRequest[] {
+        const effects = this.effects(pullRequests, repository);
+        const totals = new Map<number, number>();
+        for (const { root, sign } of effects.values()) totals.set(root, (totals.get(root) ?? 0) + sign);
+        return this.releasable(pullRequests, options).filter(({ number }) =>
+            effects.get(number)?.root === number && (totals.get(number) ?? 0) > 0);
+    }
+
+    /** The pull requests whose labels and author allow them in a release, before any revert is applied. */
+    static releasable(pullRequests: PullRequest[], options: IReleaseOptions): PullRequest[] {
         for (const pullRequest of pullRequests) {
             if (!isFromDependabot(pullRequest) && this.intents(pullRequest, options).length > 1) {
                 throw new Error(`Pull request #${pullRequest.number} carries more than one release intent.`);
             }
         }
-        return this.netEffects(pullRequests, repository).filter(pullRequest =>
+        return pullRequests.filter(pullRequest =>
             !isFromDependabot(pullRequest) && !this.intents(pullRequest, options).includes('no-release'));
     }
 
-    /** The pull requests whose description says that they revert an earlier one in the same range. */
-    static reverts(pullRequests: PullRequest[], repository: string): PullRequest[] {
-        return pullRequests.filter((pullRequest, index) => this.findReverted(pullRequests.slice(0, index), pullRequest, repository));
+    /** The reverts that decide what is released: the revert itself or the change it goes back to is releasable. */
+    static reverts(pullRequests: PullRequest[], repository: string, options: IReleaseOptions): PullRequest[] {
+        const releasable = new Set(this.releasable(pullRequests, options).map(({ number }) => number));
+        const effects = this.effects(pullRequests, repository);
+        return pullRequests.filter(({ number }) => {
+            const root = effects.get(number)?.root ?? number;
+            return root !== number && (releasable.has(number) || releasable.has(root));
+        });
     }
 
-    private static netEffects(pullRequests: PullRequest[], repository: string): PullRequest[] {
+    private static effects(pullRequests: PullRequest[], repository: string): Map<number, { root: number; sign: number }> {
         const effects = new Map<number, { root: number; sign: number }>();
-        const totals = new Map<number, number>();
         for (const [index, pullRequest] of pullRequests.entries()) {
             const original = this.findReverted(pullRequests.slice(0, index), pullRequest, repository);
             const prior = original && effects.get(original.number);
-            const effect = prior ? { root: prior.root, sign: -prior.sign } : { root: pullRequest.number, sign: 1 };
-            effects.set(pullRequest.number, effect);
-            totals.set(effect.root, (totals.get(effect.root) ?? 0) + effect.sign);
+            effects.set(pullRequest.number, prior ? { root: prior.root, sign: -prior.sign } : { root: pullRequest.number, sign: 1 });
         }
-        return pullRequests.filter(pullRequest => effects.get(pullRequest.number)?.root === pullRequest.number &&
-            (totals.get(pullRequest.number) ?? 0) > 0);
+        return effects;
     }
 
     private static findReverted(prior: PullRequest[], pullRequest: PullRequest, repository: string): PullRequest | undefined {
