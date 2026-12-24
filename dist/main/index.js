@@ -40060,25 +40060,38 @@ class AggregatedReleaseNotes {
             .map(([intent]) => intent);
     }
     static included(pullRequests, repository, options) {
+        const effects = this.effects(pullRequests, repository);
+        const totals = new Map();
+        for (const { root, sign } of effects.values())
+            totals.set(root, (totals.get(root) ?? 0) + sign);
+        return this.releasable(pullRequests, options).filter(({ number }) => effects.get(number)?.root === number && (totals.get(number) ?? 0) > 0);
+    }
+    /** The pull requests whose labels and author allow them in a release, before any revert is applied. */
+    static releasable(pullRequests, options) {
         for (const pullRequest of pullRequests) {
             if (!isFromDependabot(pullRequest) && this.intents(pullRequest, options).length > 1) {
                 throw new Error(`Pull request #${pullRequest.number} carries more than one release intent.`);
             }
         }
-        return this.netEffects(pullRequests, repository).filter(pullRequest => !isFromDependabot(pullRequest) && !this.intents(pullRequest, options).includes('no-release'));
+        return pullRequests.filter(pullRequest => !isFromDependabot(pullRequest) && !this.intents(pullRequest, options).includes('no-release'));
     }
-    static netEffects(pullRequests, repository) {
+    /** The reverts that decide what is released: the revert itself or the change it goes back to is releasable. */
+    static reverts(pullRequests, repository, options) {
+        const releasable = new Set(this.releasable(pullRequests, options).map(({ number }) => number));
+        const effects = this.effects(pullRequests, repository);
+        return pullRequests.filter(({ number }) => {
+            const root = effects.get(number)?.root ?? number;
+            return root !== number && (releasable.has(number) || releasable.has(root));
+        });
+    }
+    static effects(pullRequests, repository) {
         const effects = new Map();
-        const totals = new Map();
         for (const [index, pullRequest] of pullRequests.entries()) {
             const original = this.findReverted(pullRequests.slice(0, index), pullRequest, repository);
             const prior = original && effects.get(original.number);
-            const effect = prior ? { root: prior.root, sign: -prior.sign } : { root: pullRequest.number, sign: 1 };
-            effects.set(pullRequest.number, effect);
-            totals.set(effect.root, (totals.get(effect.root) ?? 0) + effect.sign);
+            effects.set(pullRequest.number, prior ? { root: prior.root, sign: -prior.sign } : { root: pullRequest.number, sign: 1 });
         }
-        return pullRequests.filter(pullRequest => effects.get(pullRequest.number)?.root === pullRequest.number &&
-            (totals.get(pullRequest.number) ?? 0) > 0);
+        return effects;
     }
     static findReverted(prior, pullRequest, repository) {
         const reference = (pullRequest.body ?? '').match(/^Reverts ([\w.-]+\/[\w.-]+)#(\d+)\.?\s*$/m);
@@ -40317,7 +40330,11 @@ class HandleVersion {
         if (pending.fallback)
             return await this.decideFromPullRequest();
         const { owner, repo } = this._context.repo;
-        const included = AggregatedReleaseNotes.included(pending.pullRequests, `${owner}/${repo}`, this._inputs);
+        const repository = `${owner}/${repo}`;
+        const unverifiedReverts = await this.unverifiedRevertsIn(pending.pullRequests, repository);
+        const included = unverifiedReverts.length
+            ? AggregatedReleaseNotes.releasable(pending.pullRequests, this._inputs)
+            : AggregatedReleaseNotes.included(pending.pullRequests, repository, this._inputs);
         if (!included.length)
             return this.skipPending(included, 'nothing-pending', 'Nothing is pending for release since the latest stable release tag.');
         this.warnForMissingLabels(included);
@@ -40328,7 +40345,7 @@ class HandleVersion {
         const held = this.holdPending(included, eventPullRequest);
         if (held)
             return held;
-        return await this.decideBatchVersion(included, bump, upper);
+        return await this.decideBatchVersion(included, unverifiedReverts, bump, upper);
     }
     holdPending(included, eventPullRequest) {
         const manual = this._context.eventName === 'workflow_dispatch';
@@ -40353,7 +40370,7 @@ class HandleVersion {
         this._logger.error(failureMessage);
         return { ...this.skipPending(included, 'error', failureMessage), failureMessage };
     }
-    async decideBatchVersion(included, bump, upper) {
+    async decideBatchVersion(included, unverifiedReverts, bump, upper) {
         if (!this._versions.nextVersionFor)
             throw new Error('Batch version selection is unavailable.');
         const versionInfo = await this._versions.nextVersionFor(bump, upper);
@@ -40364,7 +40381,7 @@ class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
-        const verified = await this.withDescriptionsAtMerge(included);
+        const verified = await this.withDescriptionsAtMerge(included, unverifiedReverts);
         if ('failureMessage' in verified) {
             return { ...this.skipPending(included, 'error', verified.failureMessage), failureMessage: verified.failureMessage };
         }
@@ -40502,23 +40519,37 @@ class HandleVersion {
      * later may have been edited since, and release notes must be what was merged - so if any of the descriptions
      * cannot be verified, nothing may be released from them.
      */
-    async withDescriptionsAtMerge(pullRequests) {
+    async withDescriptionsAtMerge(pullRequests, unverifiedReverts = []) {
         const verified = [];
         const problems = [];
-        for (const pullRequest of pullRequests) {
+        for (const pullRequest of new Set([...pullRequests, ...unverifiedReverts])) {
             const description = await this.getDescriptionAtMerge(pullRequest.number);
+            const name = `PR #${pullRequest.number}${unverifiedReverts.includes(pullRequest) ? ' (a revert)' : ''}`;
             if ('unavailableReason' in description)
-                problems.push(`PR #${pullRequest.number}: ${description.unavailableReason}`);
+                problems.push(`${name}: ${description.unavailableReason}`);
             else
                 verified.push({ ...pullRequest, body: description.body });
         }
         if (!problems.length)
             return { pullRequests: verified };
-        const failureMessage = `Cannot verify the release notes as they were at merge (${problems.join('; ')}) - nothing will be released. `
+        const failureMessage = `Cannot verify the pull request descriptions as they were at merge (${problems.join('; ')}) - nothing will be released. `
             + 'If a lookup failed, run the workflow again. Otherwise run Publish manually (workflow_dispatch) with an explicit version '
             + 'and reviewed text in the release-notes input.';
         this._logger.error(failureMessage);
         return { failureMessage };
+    }
+    /**
+     * A revert takes another pull request out of the release, so it only counts when the description said so at
+     * merge. As long as one cannot be verified, no revert is applied: everything it may concern stays pending, and
+     * the run that would release it fails instead.
+     */
+    async unverifiedRevertsIn(pending, repository) {
+        const unverified = [];
+        for (const revert of AggregatedReleaseNotes.reverts(pending, repository, this._inputs)) {
+            if ('unavailableReason' in await this.getDescriptionAtMerge(revert.number))
+                unverified.push(revert);
+        }
+        return unverified;
     }
     async getDescriptionAtMerge(number) {
         const known = this._descriptionsAtMerge.get(number);
