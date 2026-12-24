@@ -185,6 +185,7 @@ describe('when the tag is not on first-parent history', () => {
         context.pending.get.resolves({ pullRequests: [], fallback: true });
         const pullRequest = context.merged(1);
         context.pullRequests.getMergedPullRequest = async () => pullRequest;
+        context.descriptions.set(1, pullRequest.body ?? '');
         context.result = await context.handler().run();
     });
     it('should retain the single-PR fallback body and decision', () => {

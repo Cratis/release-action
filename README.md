@@ -181,8 +181,26 @@ permissions:
 ```
 
 Without permissions for issue closure, the release is still created; the action logs which issues were left
-open and why. Without `pull-requests: read`, the action cannot verify the description in a private repository,
-so issues named by pull requests are left open. Set `close-resolved-issues: false` to turn the behavior off.
+open and why. Without `pull-requests: read`, the action cannot read the pull request in a private repository: a
+`push` run finds nothing to release, and a `pull_request` run leaves the issues open. Set `close-resolved-issues: false` to turn the behavior off.
+
+## Release notes are the description at merge
+
+The release notes are the description the pull request had when it was merged. A run triggered by closing the
+pull request (`pull_request` with `types: [closed]`) already carries that description in its event. In every
+other run - `push`, a batch, a schedule - the action reads the description from GitHub and checks that it was not
+edited at or after the merge.
+
+If it was edited, or GitHub cannot verify it, the action releases nothing: the run fails, the `reason` output is
+`error`, and the message names the pull requests. GitHub does not offer the earlier description, so what to do
+depends on the cause:
+
+* If the lookup failed, run the workflow again.
+* If the description was edited, review it and release with a [manual run](#manual-runs) that passes an explicit
+  `version` and the reviewed text as `release-notes`. With a [release window](#batched-releases-opt-in), pending changes
+  stay unreleased until you do.
+
+Correct a description before you merge, or edit the published release afterwards.
 
 ## Closing the issues a release resolves
 
@@ -212,10 +230,9 @@ number in that example belongs to an unrelated issue.
 
 The issues are read from the notes as published, after HTML comments are removed, so a reference written only
 inside a comment closes nothing. For notes sourced from pull requests, the action also checks that each issue
-was named in a description at merge time. It checks each pull request separately in a batched release.
-If the description was edited at or after the merge, or GitHub cannot verify it, the action skips closures
-from that pull request and logs why. The release notes are still published as before. Notes supplied manually
-with an explicit version do not need this check: they are used as given, so pass only text you have reviewed.
+was named in the [description at merge](#release-notes-are-the-description-at-merge). A run triggered by closing
+the pull request still publishes its notes when that check fails, but closes no issues and logs why. Notes supplied
+manually with an explicit version do not need this check: they are used as given, so pass only text you have reviewed.
 
 An issue that is already closed is left exactly as it was, and a number that turns out to be a pull request is
 skipped - a release does not close a pull request.
@@ -308,6 +325,8 @@ on:
 
 permissions:
   contents: write
+  issues: write
+  pull-requests: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -381,7 +400,7 @@ run behind. The `reason` output says which it was.
 | `no-prerelease-version` | An open pull request that yields no prerelease | yes |
 | `placeholder-version` | A manual run left at the `0.0.0` placeholder | yes |
 | **`no-label`** | **Merged, but carries no version label - the release was lost** | **no** |
-| **`error`** | **Working out the version failed, or the pull request carries more than one release label; the action failed closed** | **no** |
+| **`error`** | **Working out the version failed, the pull request carries more than one release label, or its description [cannot be verified](#release-notes-are-the-description-at-merge) as it was at merge; the action failed closed** | **no** |
 
 The two in bold are the ones worth failing a workflow over. Everything else is a legitimate reason to publish
 nothing, and failing on those would cry wolf on every commit pushed straight to the branch.

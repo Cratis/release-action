@@ -8,5 +8,5 @@ export interface IActionContext {
     readonly eventName: string;
     readonly sha: string;
     readonly repo: { readonly owner: string; readonly repo: string };
-    readonly payload: { readonly pull_request?: Record<string, unknown> };
+    readonly payload: { readonly action?: string; readonly pull_request?: Record<string, unknown> };
 }

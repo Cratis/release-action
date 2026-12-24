@@ -5,7 +5,7 @@ import { ILogger } from './ILogger';
 import { IPullRequests, MergeTimeDescription } from './IPullRequests';
 import { PullRequest, isMerged } from './PullRequest';
 
-const mergeCommitMessageExpression = /Merge pull request #(\d+) from/;
+const mergeCommitMessageExpression = /^Merge pull request #(\d+) from\b/;
 
 // The body and its edit timestamp must come from the same read. REST notes and GraphQL metadata may
 // describe different revisions if a description is edited while the action is running.
@@ -152,6 +152,12 @@ export class PullRequests implements IPullRequests {
 
         if (!isMerged(pullRequest)) {
             this._logger.info(`Pull request #${number} was never merged - it is not a release candidate.`);
+            return undefined;
+        }
+
+        // The message is only a hint. The pull request itself has to say that it was merged as this commit.
+        if (pullRequest.merge_commit_sha !== sha) {
+            this._logger.info(`Pull request #${number} was not merged as commit '${sha}' - it is not a release candidate.`);
             return undefined;
         }
 
