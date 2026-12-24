@@ -105,7 +105,7 @@ describe('when releasing with merge-time issue references', () => {
         release.issues.close.args.map(([issue]) => issue).should.deep.equal([123]);
     });
 
-    it('should check each pull request separately in a batch', async () => {
+    it('should publish nothing from a batch when one description was edited after merge', async () => {
         const release = publishing([
             mergedPullRequest(42, '## Fixed\n\n- First fix (#123)'),
             mergedPullRequest(43, '## Fixed\n\n- Second fix (#456)')
@@ -117,8 +117,8 @@ describe('when releasing with merge-time issue references', () => {
 
         await release.run();
 
-        release.releases.create.firstCall.args[0].notes.should.equal('## Fixed\n\n- First fix (#123)\n\n- Second fix (#456)');
-        release.issues.close.args.map(([issue]) => issue).should.deep.equal([123]);
+        release.releases.create.called.should.be.false;
+        release.issues.close.called.should.be.false;
     });
 
     it('should close issues from manually supplied release notes without a pull request lookup', async () => {

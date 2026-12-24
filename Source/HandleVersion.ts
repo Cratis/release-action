@@ -8,7 +8,7 @@ import { IPendingPullRequests } from './IPendingPullRequests';
 import { IActionContext } from './IActionContext';
 import { IInputs } from './IInputs';
 import { ILogger } from './ILogger';
-import { IPullRequests } from './IPullRequests';
+import { IPullRequests, MergeTimeDescription } from './IPullRequests';
 import { IReleaseDecisions } from './IReleaseDecisions';
 import { IVersions } from './IVersions';
 import { ReleaseDecision, nothingToRelease } from './ReleaseDecision';
@@ -22,6 +22,7 @@ import { VersionInfo } from './VersionInfo';
  * decision for the post step to act on.
  */
 export class HandleVersion {
+    private readonly _descriptionsAtMerge = new Map<number, MergeTimeDescription>();
 
     constructor(
         readonly _pullRequests: IPullRequests,
@@ -115,7 +116,11 @@ export class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
-        const releaseNotes = AggregatedReleaseNotes.merge(included, this._logger);
+        const verified = await this.withDescriptionsAtMerge(included);
+        if ('failureMessage' in verified) {
+            return { ...this.skipPending(included, 'error', verified.failureMessage), failureMessage: verified.failureMessage };
+        }
+        const releaseNotes = AggregatedReleaseNotes.merge(verified.pullRequests, this._logger);
         return {
             shouldPublish: true,
             shouldCreateRelease: true,
@@ -124,7 +129,7 @@ export class HandleVersion {
             isPrerelease: false,
             isIsolatedForPullRequest: false,
             releaseNotes,
-            allowedIssueClosures: await this.issueClosuresFrom(included),
+            allowedIssueClosures: await this.issueClosuresFrom(verified.pullRequests),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: upper,
             reason: 'release',
@@ -225,6 +230,12 @@ export class HandleVersion {
         // merged pull request that carried no label, which is the one worth failing a workflow over.
         if (!version) return { ...nothingToRelease(versionInfo.reason ?? 'no-label'), ...this.releasedOf(versionInfo) };
 
+        const verified = versionInfo.isPrerelease || this.isFromItsClosingEvent(pullRequest)
+            ? { pullRequests: [pullRequest] }
+            : await this.withDescriptionsAtMerge([pullRequest]);
+        if ('failureMessage' in verified) return { ...nothingToRelease('error'), failureMessage: verified.failureMessage };
+        const [released] = verified.pullRequests;
+
         return {
             shouldPublish: true,
 
@@ -234,8 +245,8 @@ export class HandleVersion {
             tag: this.tagFor(version.version),
             isPrerelease: versionInfo.isPrerelease,
             isIsolatedForPullRequest: versionInfo.isIsolatedForPullRequest,
-            releaseNotes: pullRequest.body ?? '',
-            allowedIssueClosures: versionInfo.isPrerelease ? [] : await this.issueClosuresFrom([pullRequest]),
+            releaseNotes: released.body ?? '',
+            allowedIssueClosures: versionInfo.isPrerelease ? [] : await this.issueClosuresFrom([released]),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: pullRequest.merge_commit_sha ?? this._context.sha,
             reason: versionInfo.isPrerelease ? 'prerelease' : 'release'
@@ -244,6 +255,46 @@ export class HandleVersion {
 
     private releasedOf({ released }: VersionInfo): Pick<ReleaseDecision, 'releasedVersion' | 'releasedTag'> {
         return released ? { releasedVersion: released.version, releasedTag: released.tag } : {};
+    }
+
+    /**
+     * Whether the pull request is the one the event that closed it carried. That payload is a snapshot taken at
+     * the merge, so its description needs no further check - also when the run starts late or is run again.
+     */
+    private isFromItsClosingEvent(pullRequest: PullRequest): boolean {
+        const { action, pull_request } = this._context.payload;
+        return action === 'closed' && (pull_request as unknown as PullRequest | undefined) === pullRequest;
+    }
+
+    /**
+     * Replaces each description with the one the pull request had when it was merged. Anything read from GitHub
+     * later may have been edited since, and release notes must be what was merged - so if any of the descriptions
+     * cannot be verified, nothing may be released from them.
+     */
+    private async withDescriptionsAtMerge(pullRequests: PullRequest[]): Promise<{ pullRequests: PullRequest[] } | { failureMessage: string }> {
+        const verified: PullRequest[] = [];
+        const problems: string[] = [];
+        for (const pullRequest of pullRequests) {
+            const description = await this.getDescriptionAtMerge(pullRequest.number);
+            if ('unavailableReason' in description) problems.push(`PR #${pullRequest.number}: ${description.unavailableReason}`);
+            else verified.push({ ...pullRequest, body: description.body });
+        }
+        if (!problems.length) return { pullRequests: verified };
+
+        const failureMessage = `Cannot verify the release notes as they were at merge (${problems.join('; ')}) - nothing will be released. `
+            + 'If a lookup failed, run the workflow again. Otherwise run Publish manually (workflow_dispatch) with an explicit version '
+            + 'and reviewed text in the release-notes input.';
+        this._logger.error(failureMessage);
+        return { failureMessage };
+    }
+
+    private async getDescriptionAtMerge(number: number): Promise<MergeTimeDescription> {
+        const known = this._descriptionsAtMerge.get(number);
+        if (known) return known;
+
+        const description = await this._pullRequests.getDescriptionAtMerge(number);
+        this._descriptionsAtMerge.set(number, description);
+        return description;
     }
 
     private async issueClosuresFrom(pullRequests: PullRequest[]): Promise<number[]> {
@@ -260,7 +311,7 @@ export class HandleVersion {
         const candidates = ResolvedIssues.in(ReleaseNotes.withoutComments(pullRequest.body ?? ''));
         if (!candidates.length) return [];
 
-        const description = await this._pullRequests.getDescriptionAtMerge(pullRequest.number);
+        const description = await this.getDescriptionAtMerge(pullRequest.number);
         if ('unavailableReason' in description) {
             const issues = candidates.map(issue => `#${issue}`).join(', ');
             this._logger.warn(`PR #${pullRequest.number}: cannot authorize closing ${issues} because ${description.unavailableReason}.`);

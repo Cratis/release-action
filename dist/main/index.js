@@ -40271,6 +40271,7 @@ class HandleVersion {
     _context;
     _logger;
     _pending;
+    _descriptionsAtMerge = new Map();
     constructor(_pullRequests, _versions, _decisions, _inputs, _context, _logger, _pending) {
         this._pullRequests = _pullRequests;
         this._versions = _versions;
@@ -40363,7 +40364,11 @@ class HandleVersion {
                 : `Pending PRs ${this.pendingNumbers(included)} will not be released (reason: ${reason}).`;
             return { ...this.skipPending(included, reason, explanation), ...this.releasedOf(versionInfo) };
         }
-        const releaseNotes = AggregatedReleaseNotes.merge(included, this._logger);
+        const verified = await this.withDescriptionsAtMerge(included);
+        if ('failureMessage' in verified) {
+            return { ...this.skipPending(included, 'error', verified.failureMessage), failureMessage: verified.failureMessage };
+        }
+        const releaseNotes = AggregatedReleaseNotes.merge(verified.pullRequests, this._logger);
         return {
             shouldPublish: true,
             shouldCreateRelease: true,
@@ -40372,7 +40377,7 @@ class HandleVersion {
             isPrerelease: false,
             isIsolatedForPullRequest: false,
             releaseNotes,
-            allowedIssueClosures: await this.issueClosuresFrom(included),
+            allowedIssueClosures: await this.issueClosuresFrom(verified.pullRequests),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: upper,
             reason: 'release',
@@ -40458,6 +40463,12 @@ class HandleVersion {
         // merged pull request that carried no label, which is the one worth failing a workflow over.
         if (!version)
             return { ...nothingToRelease(versionInfo.reason ?? 'no-label'), ...this.releasedOf(versionInfo) };
+        const verified = versionInfo.isPrerelease || this.isFromItsClosingEvent(pullRequest)
+            ? { pullRequests: [pullRequest] }
+            : await this.withDescriptionsAtMerge([pullRequest]);
+        if ('failureMessage' in verified)
+            return { ...nothingToRelease('error'), failureMessage: verified.failureMessage };
+        const [released] = verified.pullRequests;
         return {
             shouldPublish: true,
             // A prerelease is an artifact belonging to a pull request, not a release of the repository.
@@ -40466,8 +40477,8 @@ class HandleVersion {
             tag: this.tagFor(version.version),
             isPrerelease: versionInfo.isPrerelease,
             isIsolatedForPullRequest: versionInfo.isIsolatedForPullRequest,
-            releaseNotes: pullRequest.body ?? '',
-            allowedIssueClosures: versionInfo.isPrerelease ? [] : await this.issueClosuresFrom([pullRequest]),
+            releaseNotes: released.body ?? '',
+            allowedIssueClosures: versionInfo.isPrerelease ? [] : await this.issueClosuresFrom([released]),
             previousVersion: versionInfo.previousVersion,
             targetCommitish: pullRequest.merge_commit_sha ?? this._context.sha,
             reason: versionInfo.isPrerelease ? 'prerelease' : 'release'
@@ -40475,6 +40486,45 @@ class HandleVersion {
     }
     releasedOf({ released }) {
         return released ? { releasedVersion: released.version, releasedTag: released.tag } : {};
+    }
+    /**
+     * Whether the pull request is the one the event that closed it carried. That payload is a snapshot taken at
+     * the merge, so its description needs no further check - also when the run starts late or is run again.
+     */
+    isFromItsClosingEvent(pullRequest) {
+        const { action, pull_request } = this._context.payload;
+        return action === 'closed' && pull_request === pullRequest;
+    }
+    /**
+     * Replaces each description with the one the pull request had when it was merged. Anything read from GitHub
+     * later may have been edited since, and release notes must be what was merged - so if any of the descriptions
+     * cannot be verified, nothing may be released from them.
+     */
+    async withDescriptionsAtMerge(pullRequests) {
+        const verified = [];
+        const problems = [];
+        for (const pullRequest of pullRequests) {
+            const description = await this.getDescriptionAtMerge(pullRequest.number);
+            if ('unavailableReason' in description)
+                problems.push(`PR #${pullRequest.number}: ${description.unavailableReason}`);
+            else
+                verified.push({ ...pullRequest, body: description.body });
+        }
+        if (!problems.length)
+            return { pullRequests: verified };
+        const failureMessage = `Cannot verify the release notes as they were at merge (${problems.join('; ')}) - nothing will be released. `
+            + 'If a lookup failed, run the workflow again. Otherwise run Publish manually (workflow_dispatch) with an explicit version '
+            + 'and reviewed text in the release-notes input.';
+        this._logger.error(failureMessage);
+        return { failureMessage };
+    }
+    async getDescriptionAtMerge(number) {
+        const known = this._descriptionsAtMerge.get(number);
+        if (known)
+            return known;
+        const description = await this._pullRequests.getDescriptionAtMerge(number);
+        this._descriptionsAtMerge.set(number, description);
+        return description;
     }
     async issueClosuresFrom(pullRequests) {
         if (!this._inputs.closeResolvedIssues)
@@ -40490,7 +40540,7 @@ class HandleVersion {
         const candidates = ResolvedIssues.in(ReleaseNotes.withoutComments(pullRequest.body ?? ''));
         if (!candidates.length)
             return [];
-        const description = await this._pullRequests.getDescriptionAtMerge(pullRequest.number);
+        const description = await this.getDescriptionAtMerge(pullRequest.number);
         if ('unavailableReason' in description) {
             const issues = candidates.map(issue => `#${issue}`).join(', ');
             this._logger.warn(`PR #${pullRequest.number}: cannot authorize closing ${issues} because ${description.unavailableReason}.`);
@@ -40598,7 +40648,7 @@ class PendingPullRequests {
 
 ;// CONCATENATED MODULE: ./Source/PullRequests.ts
 
-const mergeCommitMessageExpression = /Merge pull request #(\d+) from/;
+const mergeCommitMessageExpression = /^Merge pull request #(\d+) from\b/;
 // The body and its edit timestamp must come from the same read. REST notes and GraphQL metadata may
 // describe different revisions if a description is edited while the action is running.
 const descriptionQuery = `query($owner: String!, $repo: String!, $number: Int!) {
@@ -40729,6 +40779,11 @@ class PullRequests {
             return undefined;
         if (!isMerged(pullRequest)) {
             this._logger.info(`Pull request #${number} was never merged - it is not a release candidate.`);
+            return undefined;
+        }
+        // The message is only a hint. The pull request itself has to say that it was merged as this commit.
+        if (pullRequest.merge_commit_sha !== sha) {
+            this._logger.info(`Pull request #${number} was not merged as commit '${sha}' - it is not a release candidate.`);
             return undefined;
         }
         return pullRequest;
